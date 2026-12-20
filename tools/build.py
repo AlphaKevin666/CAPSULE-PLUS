@@ -130,7 +130,9 @@ def main():
     if args.prepare_only:
         return
     dist, sums = args.out.resolve(), []
-    for variant in VARIANTS:
+    if args.board != 'dm32':
+        run('bash', 'tools/install-arm-toolchain.sh', cwd=tree)	# the TYT radios' Arm compiler, pinned by the base
+    for variant in (VARIANTS if args.board == 'dm32' else ('',)):
         extra = ['VARIANT=' + variant] if variant else []
         run('make', '-j%d' % args.jobs, 'BOARD=' + args.board, *extra, 'all', 'stack-check', cwd=tree)
         package(tree, args.board, args.version, dist, variant, sums)
