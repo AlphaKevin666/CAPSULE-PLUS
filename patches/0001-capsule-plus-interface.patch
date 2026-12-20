@@ -459,7 +459,7 @@ index be9be58..f0c5ed4 100644
  typedef struct {
  	bool fix;		// a position under a minute old
 diff --git a/core/radio/radio.h b/core/radio/radio.h
-index 8f573ea..497c46e 100644
+index 8f573ea..7e94e0e 100644
 --- a/core/radio/radio.h
 +++ b/core/radio/radio.h
 @@ -1,5 +1,6 @@
@@ -551,18 +551,20 @@ index 8f573ea..497c46e 100644
  // Just the view's state, for a caller short of stack (the view is some 0.7 KB)
  radio_state_t radio_get_state(void);
  // Just the view's zone index and position and the zone's size (0 while none is loaded), likewise. False while the
-@@ -512,6 +567,10 @@ void radio_req_vfo_tx(uint32_t hz);		// the VFO's TX frequency (split), 0 = simp
+@@ -512,6 +567,12 @@ void radio_req_vfo_tx(uint32_t hz);		// the VFO's TX frequency (split), 0 = simp
  // Copy to VFO: what is in effect on the channel now (temporary changes too) becomes the VFO's own settings and the VFO
  // opens; the channel is unchanged (docs/spec/dmr-voice.md 2.2). Nothing changes when radio_vfo_copy_check refuses
  void radio_req_vfo_copy(void);
 +#if CONFIG_SATELLITE_TLE
-+bool radio_req_satellite_tracking(bool enabled, uint8_t record_index);
++// mode 0 stops, 1 tracks with the radio tuned to the satellite (Doppler and all), 2 (Capsule+) works the pass out
++// for the screen with the radio left as it is
++bool radio_req_satellite_tracking(uint8_t mode, uint8_t record_index);
 +void radio_req_satellite_arm(void);
 +#endif
  typedef enum {
  	VFO_COPY_OK,
  	VFO_COPY_NO_VFO,	// the build has no VFO
-@@ -597,6 +656,9 @@ void radio_req_dmr_privacy(uint8_t type, uint16_t key);
+@@ -597,6 +658,9 @@ void radio_req_dmr_privacy(uint8_t type, uint16_t key);
  typedef enum { RSCAN_STOP, RSCAN_ZONE, RSCAN_VFO, RSCAN_DUAL, RSCAN_CANCEL, RSCAN_NUISANCE, RSCAN_TOGGLE } radio_scan_cmd_t;
  void radio_req_scan(uint8_t cmd);		// radio_scan_cmd_t; TOGGLE: stop if scanning, else zone (or VFO in the VFO)
  void radio_req_scan_vfo(uint32_t lo_hz, uint32_t hi_hz);
@@ -1029,7 +1031,7 @@ index a7372ad..4df525c 100644
 +#endif
  }
 diff --git a/core/radio/radio_sm.h b/core/radio/radio_sm.h
-index 195b100..b38b0a4 100644
+index 195b100..72bec1a 100644
 --- a/core/radio/radio_sm.h
 +++ b/core/radio/radio_sm.h
 @@ -1,5 +1,6 @@
@@ -1043,7 +1045,7 @@ index 195b100..b38b0a4 100644
  	RREQ_WAKE,		// radio_task.c: tick now (a DMR transmission ended: dmr_call_set_wake); never radio_sm_request
  	RREQ_VOLUME_HOLD,	// arg: 1 hold the level and ignore the knob (keys locked), 0 follow it again
  	RREQ_VFO_SFR,		// the VFO's SFR role (CONFIG_SFR): arg = byte A, as a channel's (sfr.h); VFO only
-+	RREQ_SATELLITE_TRACK,	// satellite mode: arg = enabled, arg2 = installed TLE record index
++	RREQ_SATELLITE_TRACK,	// satellite mode: arg = 0 off, 1 tune, 2 watch (Capsule+), arg2 = installed TLE record index
 +	RREQ_SATELLITE_SCAN,	// satellite pass picker: arg = start/cancel
 +#if CONFIG_SATELLITE_TLE
 +	RREQ_SATELLITE_ARM,	// SO-50: explicitly transmit the two-second timer-arm tone
@@ -1109,7 +1111,7 @@ index 195b100..b38b0a4 100644
  // The view as the screens and the debug link get it: during a roaming survey visit (a few hundred ms on another
  // site, docs/spec/dmr-roaming.md 4.9) it still shows the site the radio returns to. radio_task.c applies it when it
 diff --git a/core/radio/radio_task.c b/core/radio/radio_task.c
-index 3c20e90..93bc97d 100644
+index 3c20e90..56eb9da 100644
 --- a/core/radio/radio_task.c
 +++ b/core/radio/radio_task.c
 @@ -1,5 +1,6 @@
@@ -1129,7 +1131,7 @@ index 3c20e90..93bc97d 100644
  #if CONFIG_ZONE_WRITE
  #include "codeplug/zone_edit.h"
  #endif
-@@ -57,6 +61,14 @@ static radio_settings_t shared_settings;	// the published copy, under view_lock
+@@ -57,6 +61,19 @@ static radio_settings_t shared_settings;	// the published copy, under view_lock
  // settings are the ones in force soon, so radio_get_settings answers with them
  static uint32_t settings_sent, settings_taken, settings_published;
  static radio_view_t shared_view;	// the published copy, under view_lock
@@ -1140,11 +1142,16 @@ index 3c20e90..93bc97d 100644
 +static satellite_service_t satellite_service_state;
 +static satellite_service_t *const satellite_service = &satellite_service_state;
 +static SemaphoreHandle_t satellite_lock;
++// Capsule+: what the tracking does with the radio. Watch: the pass and the Doppler are worked out for the screen but the
++// radio stays as it is; tune: the radio follows the satellite (radio_sm_satellite_update)
++enum { SAT_OFF, SAT_TUNE, SAT_WATCH };
++static uint8_t satellite_mode, satellite_watch_index;
++static radio_satellite_tracking_view_t satellite_watch;	// watching: the frequencies and Doppler the screen shows
 +#endif
  #if CONFIG_P25
  static radio_p25_settings_t pending_p25;	// radio_req_p25_settings -> the radio task, under view_lock
  #endif
-@@ -128,12 +140,28 @@ static void hs_post(const radio_req_t *req, bool must)
+@@ -128,12 +145,32 @@ static void hs_post(const radio_req_t *req, bool must)
  
  static void publish(void)
  {
@@ -1160,7 +1167,11 @@ index 3c20e90..93bc97d 100644
  	shared_view = sm.view;
 +#if CONFIG_SATELLITE_TLE
 +	shared_satellite_view.tracking = sm.satellite_view;
-+	shared_satellite_view.valid = sm.satellite_view.tracking && satellite_live.pass_valid;
++	if (satellite_mode == SAT_WATCH) {
++		shared_satellite_view.tracking = satellite_watch;
++		shared_satellite_view.tracking.index = satellite_watch_index;
++	}
++	shared_satellite_view.valid = (sm.satellite_view.tracking || satellite_mode == SAT_WATCH) && satellite_live.pass_valid;
 +	shared_satellite_view.visible_now = shared_satellite_view.valid && satellite_live.pass_visible_now;
 +	shared_satellite_view.los_known = shared_satellite_view.valid && satellite_live.pass_los_known;
 +	shared_satellite_view.horizon_clipped =
@@ -1173,7 +1184,7 @@ index 3c20e90..93bc97d 100644
  	dtmf_ready = sm.view.dtmf_ready;
  	radio_sm_shown_view(&sm, &shared_view);	// a roaming survey visit: the screens keep the site it left
  	shared_serial = sm.serial;
-@@ -166,11 +194,73 @@ static void publish(void)
+@@ -166,11 +203,87 @@ static void publish(void)
  	bench_ack = sm.bench_seq;
  #endif
  }
@@ -1204,14 +1215,28 @@ index 3c20e90..93bc97d 100644
 +
 +static void satellite_apply_update(const satellite_service_update_t *update, uint32_t now_ms)
 +{
++	if (satellite_mode == SAT_WATCH && update->tracking) {
++		satellite_watch.index = update->record_index;	// watching: the radio isn't the satellite's
++		satellite_watch.status = update->status;
++		satellite_watch.nominal_rx_hz = update->nominal_rx_hz;
++		satellite_watch.nominal_tx_hz = update->nominal_tx_hz;
++		satellite_watch.rx_offset_hz = update->override_active ? update->targets.rx_offset_hz : 0;
++		satellite_watch.tx_offset_hz = update->override_active ? update->targets.tx_offset_hz : 0;
++		return;
++	}
 +	radio_sm_satellite_update(&sm, update->tracking, update->record_index, update->status,
 +				  update->nominal_rx_hz, update->nominal_tx_hz, update->tx_tone_tenths,
 +				  update->override_active, update->targets.rx_hz, update->targets.tx_hz,
 +				  update->targets.rx_offset_hz, update->targets.tx_offset_hz, now_ms);
 +}
 +
-+static void satellite_request(bool enabled, uint8_t record_index, uint32_t now_ms)
++static void satellite_request(uint8_t mode, uint8_t record_index, uint32_t now_ms)
 +{
++	bool enabled = mode != SAT_OFF;
++	if (satellite_mode == SAT_TUNE && mode == SAT_WATCH)	// tuned to watching: the channel back as it was
++		radio_sm_satellite_update(&sm, false, 0, 0, 0, 0, 0, false, 0, 0, 0, 0, now_ms);
++	satellite_mode = mode;
++	satellite_watch_index = record_index;
 +	satellite_service_update_t update;
 +	satellite_service_channel_t channel = satellite_channel();
 +	satellite_service_tracking_request(satellite_service, enabled, record_index, now_ms, &channel, &update);
@@ -1247,7 +1272,7 @@ index 3c20e90..93bc97d 100644
  	TickType_t period = pdMS_TO_TICKS(RADIO_POLL_MS);
  	TickType_t tick_period = pdMS_TO_TICKS(RADIO_TICK_MS);
  	TickType_t next_poll = xTaskGetTickCount() + period;
-@@ -208,13 +298,17 @@ static void radio_task(void *arg)
+@@ -208,13 +321,17 @@ static void radio_task(void *arg)
  					radio_sm_request(&sm, &req, hal_millis());
  #endif
  				} else if (req.type == RREQ_SETTINGS) {
@@ -1262,7 +1287,7 @@ index 3c20e90..93bc97d 100644
 +				}
 +#if CONFIG_SATELLITE_TLE
 +				else if (req.type == RREQ_SATELLITE_TRACK) {
-+					satellite_request(req.arg != 0, (uint8_t)req.arg2, hal_millis());
++					satellite_request((uint8_t)req.arg, (uint8_t)req.arg2, hal_millis());
 +				}
 +				else if (req.type == RREQ_SATELLITE_SCAN) {
 +					satellite_scan_request(req.arg != 0, hal_millis());
@@ -1272,7 +1297,7 @@ index 3c20e90..93bc97d 100644
  					radio_sm_request(&sm, &req, hal_millis());
  				}
  			} while (xQueueReceive(requests, &req, 0) == pdTRUE);
-@@ -227,6 +321,9 @@ static void radio_task(void *arg)
+@@ -227,6 +344,9 @@ static void radio_task(void *arg)
  				next_tick = now + tick_period;	// a wake's tick counts as the next one
  			}
  		}
@@ -1282,7 +1307,7 @@ index 3c20e90..93bc97d 100644
  		if ((int32_t)(now - next_poll) >= 0) {
  			radio_sm_poll(&sm, hal_millis());
  #if CONFIG_HOTSPOT
-@@ -254,6 +351,16 @@ static void copy_lock(void) { vTaskSuspendAll(); }
+@@ -254,6 +374,16 @@ static void copy_lock(void) { vTaskSuspendAll(); }
  static void copy_unlock(void) { (void)xTaskResumeAll(); }
  #endif
  
@@ -1299,7 +1324,7 @@ index 3c20e90..93bc97d 100644
  void radio_core_start(void)
  {
  #if CONFIG_APRS
-@@ -271,6 +378,11 @@ void radio_core_start(void)
+@@ -271,6 +401,11 @@ void radio_core_start(void)
  	view_lock = xSemaphoreCreateMutex();
  	requests = xQueueCreate(RADIO_QUEUE_LEN, sizeof(radio_req_t));
  	configASSERT(view_lock != NULL && requests != NULL);
@@ -1311,7 +1336,7 @@ index 3c20e90..93bc97d 100644
  #if CONFIG_ZONE_WRITE
  	// A zone add or delete a power cut interrupted: the saved zone indexes match the zones before the radio core reads
  	// them. Here, not in radio_sm_init: its frame isn't live under the settings save down to the flash driver
-@@ -310,6 +422,134 @@ void radio_get_view(radio_view_t *v)
+@@ -310,6 +445,134 @@ void radio_get_view(radio_view_t *v)
  	xSemaphoreGive(view_lock);
  }
  
@@ -1446,16 +1471,16 @@ index 3c20e90..93bc97d 100644
  #if CONFIG_DMR_TRUNK
  void radio_with_t3_view(void (*fn)(const radio_t3_view_t *x, void *ctx), void *ctx)
  {
-@@ -378,6 +618,20 @@ void radio_req_zone(uint16_t index) { post(RREQ_ZONE, index, 0); }
+@@ -378,6 +641,20 @@ void radio_req_zone(uint16_t index) { post(RREQ_ZONE, index, 0); }
  void radio_req_vfo(bool on) { post(RREQ_VFO, on, 0); }
  void radio_req_vfo_step(int8_t dir) { post(RREQ_VFO_STEP, dir, 0); }
  void radio_req_vfo_copy(void) { post(RREQ_VFO_COPY, 0, 0); }
 +#if CONFIG_SATELLITE_TLE
-+bool radio_req_satellite_tracking(bool enabled, uint8_t record_index)
++bool radio_req_satellite_tracking(uint8_t mode, uint8_t record_index)
 +{
 +	if (requests == NULL)
 +		return false;
-+	radio_req_t req = { .type = RREQ_SATELLITE_TRACK, .arg = enabled, .arg2 = record_index };
++	radio_req_t req = { .type = RREQ_SATELLITE_TRACK, .arg = mode, .arg2 = record_index };
 +	if (xQueueSend(requests, &req, 0) != pdTRUE) {
 +		req_dropped++;
 +		return false;
@@ -1467,7 +1492,7 @@ index 3c20e90..93bc97d 100644
  
  radio_vfo_copy_t radio_req_vfo_copy_checked(void)
  {
-@@ -509,6 +763,13 @@ static const debuglink_air_core_t bench_core = { bench_enter, bench_leave, bench
+@@ -509,6 +786,13 @@ static const debuglink_air_core_t bench_core = { bench_enter, bench_leave, bench
  
  void radio_req_scan(uint8_t cmd) { post(RREQ_SCAN, cmd, 0); }
  void radio_req_scan_vfo(uint32_t lo_hz, uint32_t hi_hz) { post_pair(RREQ_SCAN_VFO, (int32_t)lo_hz, hi_hz, 0); }
@@ -1558,7 +1583,7 @@ index a533490..47efc7f 100644
  		ui_st.scanning = scanning;
  		dirty = true;
 diff --git a/core/ui/ui_menus.c b/core/ui/ui_menus.c
-index 7b1c44e..d94bb1d 100644
+index 7b1c44e..40c785a 100644
 --- a/core/ui/ui_menus.c
 +++ b/core/ui/ui_menus.c
 @@ -1,5 +1,6 @@
@@ -1576,15 +1601,18 @@ index 7b1c44e..d94bb1d 100644
  #include "ui_svc_aprs.h"
  #include "aprs/aprs_fmt.h"
  #include "font.h"
-@@ -54,6 +56,7 @@ extern const ui_scr_def_t ui_aprs_screen, ui_aprs_heard_screen, ui_aprs_station_
+@@ -54,6 +56,10 @@ extern const ui_scr_def_t ui_aprs_screen, ui_aprs_heard_screen, ui_aprs_station_
  extern const ui_scr_def_t ui_fixed_pos_screen;	// ui_position.c
  #endif
  extern const ui_scr_def_t ui_gps_screen;	// ui_gps.c
 +extern const ui_scr_def_t hud_scope_screen;	// hud_ui.inc (Capsule+)
++#if CONFIG_SATELLITE_TLE
++extern const ui_scr_def_t hud_satsel_screen, hud_sattrack_screen;	// hud_ui.inc (Capsule+)
++#endif
  #if CONFIG_DUAL_WATCH
  extern const ui_scr_def_t ui_dual_screen, ui_dual_pick_screen, ui_dual_zone_screen;	// ui_dual.c
  #endif
-@@ -5284,7 +5287,7 @@ static const char *about_text(void)
+@@ -5284,7 +5290,7 @@ static const char *about_text(void)
  	// wider than the display and the release wrapped without its label. A release: its name, then the commit it was
  	// built from; any other build: the commit alone
  	sb_str(&b, TR(ABOUT_BODY_FIRMWARE, "Firmware: "));
@@ -1593,7 +1621,7 @@ index 7b1c44e..d94bb1d 100644
  	if (RFOUNDRY_RELEASE[0] != '\0') {
  		sb_str(&b, TR(ABOUT_BODY_RELEASE, "Release: "));
  		sb_str(&b, RFOUNDRY_RELEASE);
-@@ -5308,15 +5311,12 @@ static const char *about_text(void)
+@@ -5308,15 +5314,12 @@ static const char *about_text(void)
  	// The authors (the copyright line above) are everyone who has contributed: too many to list here, so the page
  	// names the maintainers (AUTHORS) and says where the contributors are listed. One maintainer per line, in AUTHORS
  	// order: a comma-joined list wraps mid-name on every display
@@ -1614,16 +1642,20 @@ index 7b1c44e..d94bb1d 100644
  	for (unsigned i = 0; i < RFOUNDRY_ABOUT_THIRD_PARTY_COUNT; i++) {
  		sb_chr(&b, '\n');
  		sb_str(&b, about_third[i][0]);
-@@ -7706,6 +7706,7 @@ const ui_scr_def_t *const ui_scr[SCR_COUNT] = {
+@@ -7705,6 +7708,11 @@ const ui_scr_def_t *const ui_scr[SCR_COUNT] = {
+ #endif
  #if CONFIG_GPS_SKY
  	[SCR_GPS] = &ui_gps_screen,
- #endif
++#endif
 +	[SCR_SCOPE] = &hud_scope_screen,
++#if CONFIG_SATELLITE_TLE
++	[SCR_SATSEL] = &hud_satsel_screen,
++	[SCR_SATTRACK] = &hud_sattrack_screen,
+ #endif
  #if CONFIG_CRASH_SCREEN
  	[SCR_CRASH] = &crash_screen,
- #endif
 diff --git a/core/ui/ui_nav.h b/core/ui/ui_nav.h
-index ec79772..309875d 100644
+index ec79772..11aca80 100644
 --- a/core/ui/ui_nav.h
 +++ b/core/ui/ui_nav.h
 @@ -1,5 +1,6 @@
@@ -1633,11 +1665,12 @@ index ec79772..309875d 100644
  // Inside the UI: the navigation stack, the screen table and the helpers the screens share (ui_app.c, ui_menus.c,
  // ui_find.c). Not for other packages.
  #ifndef UI_NAV_H
-@@ -45,6 +46,7 @@ typedef enum {
+@@ -45,6 +46,8 @@ typedef enum {
  #if CONFIG_BACKLIGHT_TEST
  	SCR_BL_TEST,			// Settings > Advanced > Backlight tests
  #endif
 +	SCR_SCOPE,			// Capsule+ band scope (hud_ui.inc)
++	SCR_SATSEL, SCR_SATTRACK,	// Capsule+ satellites (hud_ui.inc; CONFIG_SATELLITE_TLE)
  	SCR_COUNT
  } ui_scr_t;
  
@@ -1804,7 +1837,7 @@ index ad6467c..d6b5181 100644
  	uint32_t end = 0;
  	for (unsigned i = 0; i < sizeof(ends) / sizeof(ends[0]); i++) {
 diff --git a/tests/host/sim/ui_sim.c b/tests/host/sim/ui_sim.c
-index e8783fb..dbc80ca 100644
+index e8783fb..2f41415 100644
 --- a/tests/host/sim/ui_sim.c
 +++ b/tests/host/sim/ui_sim.c
 @@ -1,5 +1,6 @@
@@ -1814,10 +1847,115 @@ index e8783fb..dbc80ca 100644
  // The UI host simulator (ui_sim.h). Everything core/ui needs from the firmware is simulated here: the board
  // descriptor, hal_millis, the radio core (radio_get_view / radio_req_*), the codeplug, the host link and the
  // services other packages own (ui_svc.h; the settings store is the weak one from ui_svc_stub.c).
-@@ -1445,6 +1446,51 @@ void radio_req_vfo_set(uint32_t hz)
+@@ -1445,6 +1446,156 @@ void radio_req_vfo_set(uint32_t hz)
  	view.ch.tx_hz = vfo_tx_hz;
  	changed();
  }
++#if CONFIG_SATELLITE_TLE
++// Capsule+ satellites: three satellites with orbit data, the ISS up now (LOS in 4:21 at the start), SO-50 next in
++// 38 minutes, AO-91 in 2 h; tuning puts the VFO on the satellite's frequencies with a fixed Doppler offset
++#include "satellite/frequency.h"
++#include "satellite/path.h"
++#include "satellite/store.h"
++static const struct { uint32_t id; const char *name; uint32_t rx, tx; uint16_t pl; uint16_t aos; uint8_t max; } cp_sats[] = {
++	{ 25544u, "ISS", 437800000u, 145990000u, 670u, 0u, 62u },
++	{ 27607u, "SO-50", 436795000u, 145850000u, 670u, 38u, 41u },
++	{ 43017u, "AO-91", 145960000u, 435250000u, 0u, 127u, 23u },
++};
++static uint8_t sim_sat_mode, sim_sat_index, sim_sat_sel;
++uint8_t ui_svc_satellite_count(void) { return 3u; }
++bool ui_svc_satellite_summary(uint8_t index, satellite_record_brief_t *r)
++{
++	if (index >= 3u)
++		return false;
++	memset(r, 0, sizeof *r);
++	r->catalog_id = cp_sats[index].id;
++	strcpy(r->name, cp_sats[index].name);
++	r->name_length = (uint8_t)strlen(r->name);
++	return true;
++}
++bool satellite_store_profile_get(uint32_t id, satellite_frequency_profile_t *pf)
++{
++	for (unsigned i = 0; i < 3u; i++)
++		if (cp_sats[i].id == id) {
++			*pf = (satellite_frequency_profile_t){ id, cp_sats[i].name, cp_sats[i].rx, cp_sats[i].tx, cp_sats[i].pl };
++			return true;
++		}
++	return false;
++}
++bool satellite_frequency_needs_arm(uint32_t id) { return id == 27607u; }
++uint8_t ui_svc_satellite_selected(void) { return sim_sat_sel; }
++bool ui_svc_satellite_select(uint8_t index) { sim_sat_sel = index; return true; }
++bool ui_svc_satellite_scan(bool enabled) { (void)enabled; return true; }
++void ui_svc_satellite_scan_state(uint8_t *status, uint8_t *completed, uint8_t *total, uint8_t *passes)
++{
++	*status = RADIO_SAT_SCAN_COMPLETE;
++	*completed = *total = *passes = 3u;
++}
++bool ui_svc_satellite_pass(uint8_t rank, radio_satellite_pass_t *p)
++{
++	if (rank >= 3u)
++		return false;
++	p->record_index = rank;
++	p->aos_minutes = cp_sats[rank].aos;
++	p->maximum_elevation_deg = cp_sats[rank].max;
++	p->visible_now = rank == 0u;
++	return true;
++}
++void ui_svc_satellite_arm(void) { }
++static uint32_t sim_sat_t0;
++bool radio_req_satellite_tracking(uint8_t mode, uint8_t index)
++{
++	if (sim_sat_mode == 0u)
++		sim_sat_t0 = sim_now();
++	if (sim_sat_mode == 1u && mode != 1u) {
++		view.ch.rx_hz = vfo_rx_hz;
++		view.ch.tx_hz = vfo_tx_hz;
++	}
++	sim_sat_mode = mode;
++	sim_sat_index = index;
++	if (mode == 1u && index < 3u) {
++		view.ch.mode = RADIO_MODE_FM;
++		view.ch.rx_hz = cp_sats[index].rx + 5400u;
++		view.ch.tx_hz = cp_sats[index].tx - 1800u;
++	}
++	changed();
++	return true;
++}
++bool ui_svc_satellite_view(radio_satellite_view_t *v)
++{
++	memset(v, 0, sizeof *v);
++	if (sim_sat_mode == 0u || sim_sat_index >= 3u)
++		return false;
++	uint32_t el_s = (sim_now() - sim_sat_t0) / 1000u;
++	v->tracking.tracking = sim_sat_mode == 1u;
++	v->tracking.index = sim_sat_index;
++	v->tracking.nominal_rx_hz = cp_sats[sim_sat_index].rx;
++	v->tracking.nominal_tx_hz = cp_sats[sim_sat_index].tx;
++	v->tracking.rx_offset_hz = 5400;
++	v->tracking.tx_offset_hz = -1800;
++	v->valid = true;
++	v->visible_now = sim_sat_index == 0u;
++	v->los_known = true;
++	v->los_in_s = 261u > el_s ? 261u - el_s : 0u;
++	v->aos_in_s = cp_sats[sim_sat_index].aos * 60u;
++	v->maximum_elevation_tenths = cp_sats[sim_sat_index].max * 10u;
++	v->elevation_tenths = 345;
++	return true;
++}
++bool ui_svc_satellite_path(satellite_path_view_t *path)
++{
++	static const uint16_t az[] = { 205, 215, 228, 245, 268, 295, 322, 345, 2, 18, 30, 40 };
++	static const uint8_t el[] = { 0, 9, 20, 33, 47, 58, 62, 55, 40, 24, 11, 0 };
++	memset(path, 0, sizeof *path);
++	for (unsigned i = 0; i < sizeof el; i++)
++		path->points[i] = satellite_path_pack(az[i], el[i]);
++	path->count = sizeof el;
++	path->azimuth_deg = 268;
++	return true;
++}
++#endif
++
 +// Capsule+ band scope: a finished pass at once, three signals at fixed places in the span; while it is on, the
 +// tick below makes another pass every 1.2 s (the radio's sweep time), the noise a little different each time
 +static void sim_scope_pass(void)
@@ -1866,7 +2004,7 @@ index e8783fb..dbc80ca 100644
  void radio_req_vfo_tx(uint32_t hz)
  {
  	if (!view.vfo || sim_tx_band(hz ? hz : vfo_rx_hz) < 0)
-@@ -2305,6 +2351,11 @@ static void step(void)
+@@ -2305,6 +2456,11 @@ static void step(void)
  		strcpy(ev.name, contact_name(check_id, false));
  		ui_notify(&ev);
  	}

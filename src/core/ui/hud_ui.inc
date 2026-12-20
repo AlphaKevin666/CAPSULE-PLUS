@@ -12,6 +12,11 @@
 
 #include "codeplug/dmr_iddb.h"
 #include "ui_nav.h"
+#if CONFIG_SATELLITE_TLE
+#include "satellite/frequency.h"
+#include "satellite/path.h"
+#include "satellite/store.h"
+#endif
 
 // ---- colors ---------------------------------------------------------------------------------------------------------
 
@@ -1202,6 +1207,455 @@ const ui_scr_def_t hud_scope_screen = {
 	.name = "scope", .flags = SF_FIELD, .key = hud_scope_key, .draw = hud_scope_draw, .enter = hud_scope_enter,
 };
 
+#if CONFIG_SATELLITE_TLE
+// ---- satellites: Sat Select and Sat Track --------------------------------------------------------------------------
+
+// Sat Select lists the satellites whose orbit data is loaded (core/satellite), with their next pass; Sat Track follows
+// one. On Sat Track the pass is worked out with the radio left alone (watching) until TUNE: then the VFO takes the
+// satellite's downlink and uplink, FM and its uplink tone, and the Doppler correction follows the pass. PTT transmits
+// from this screen (TX in red), a reception shows RX in green. TUNE again, or BACK, gives the VFO back as it was
+enum { HST_OFF, HST_TUNE, HST_WATCH };	// radio_req_satellite_tracking's modes
+static struct {
+	uint8_t sel, top;	// Sat Select's focus and first row
+	uint8_t mode;		// what was asked of the radio: HST_*
+	uint8_t index;		// the satellite followed
+	bool scanned;
+} hst;
+
+static bool hud_sat_profile(uint8_t index, satellite_record_brief_t *rec, satellite_frequency_profile_t *pf)
+{
+	if (!ui_svc_satellite_summary(index, rec))
+		return false;
+	if (!satellite_store_profile_get(rec->catalog_id, pf))
+		memset(pf, 0, sizeof *pf);
+	return true;
+}
+
+// The next pass of a satellite from the pass prediction: minutes to AOS (0 while it is up), its highest elevation
+static bool hud_sat_next(uint8_t index, radio_satellite_pass_t *out)
+{
+	for (uint8_t r = 0; r < 32; r++) {
+		radio_satellite_pass_t p;
+		if (!ui_svc_satellite_pass(r, &p))
+			return false;
+		if (p.record_index == index) {
+			*out = p;
+			return true;
+		}
+	}
+	return false;
+}
+
+static void hud_hms(sbuf_t *b, uint32_t s)
+{
+	if (s >= 3600u) {
+		sb_u32(b, s / 3600u, 1);
+		sb_chr(b, ':');
+		sb_u32(b, s / 60u % 60u, 2);
+	} else {
+		sb_u32(b, s / 60u, 1);
+	}
+	sb_chr(b, ':');
+	sb_u32(b, s % 60u, 2);
+}
+
+// The time left before loss of signal, in the countdown's colours: green, amber in the last 2 minutes, red at 30 s
+static color_t hud_los_col(uint32_t s)
+{
+	return s <= 30u ? hc.tx : s <= 120u ? hc.amber : hc.rx;
+}
+
+static void hud_sat_mhz(char *out, size_t n, uint32_t hz)
+{
+	sbuf_t b;
+	sb_init(&b, out, n);
+	sb_u32(&b, hz / 1000000u, 1);
+	sb_chr(&b, '.');
+	sb_u32(&b, hz % 1000000u / 1000u, 3);
+}
+
+static void hud_satsel_enter(void)
+{
+	if (!hst.scanned && ui_svc_satellite_count() > 0) {
+		ui_svc_satellite_scan(true);	// the next passes, worked out in the radio task
+		hst.scanned = true;
+	}
+	uint8_t n = ui_svc_satellite_count(), s = ui_svc_satellite_selected();
+	hst.sel = s < n ? s : 0;
+}
+
+static bool hud_satsel_key(const input_event_t *ev)
+{
+	if (ev->gesture != GESTURE_PRESS && ev->gesture != GESTURE_REPEAT)
+		return false;
+	uint8_t n = ui_svc_satellite_count();
+	switch (ev->action) {
+	case ACT_NAV_UP:
+		if (n)
+			hst.sel = (uint8_t)(hst.sel ? hst.sel - 1 : n - 1);
+		return true;
+	case ACT_NAV_DOWN:
+		if (n)
+			hst.sel = (uint8_t)(hst.sel + 1u < n ? hst.sel + 1 : 0);
+		return true;
+	case ACT_SELECT:
+		if (n == 0)
+			return true;
+		ui_svc_satellite_select(hst.sel);
+		hst.index = hst.sel;
+		ui_push(SCR_SATTRACK, 0);
+		return true;
+	default:
+		return false;
+	}
+}
+
+static void hud_satsel_draw(void)
+{
+	const radio_view_t *v = ui_view();
+	const ui_state_t *s = &ui_st;
+	int w = gfx_width(), x0 = HUD_PAD, bw = w - 2 * HUD_PAD;
+	static char t1[32], t2[32];
+	sbuf_t b;
+	uint8_t n = ui_svc_satellite_count();
+	gfx_clear(hc.bg);
+	hud_strip(v, s);
+	sb_init(&b, t1, sizeof t1);
+	if (n) {
+		sb_u32(&b, (uint32_t)hst.sel + 1u, 2);
+		sb_chr(&b, '/');
+		sb_u32(&b, n, 2);
+	}
+	int y = hud_title(HUD_BODY_Y, "SAT SELECT", t1, hc.prim);
+	if (n == 0) {
+		hu_panel(x0, y + 10, bw, 110, 9, HU_TL | HU_BR, hc.panel, hc.amber, 1);
+		hud_text(14, w / 2, y + 36, "NO ORBIT DATA", hc.amber, HC, bw - 20);
+		hud_text(11, w / 2, y + 62, "LOAD SATELLITES WITH THE", hc.dim, HC, bw - 20);
+		hud_text(11, w / 2, y + 80, "CAPSULE+ FLASHER", hc.white, HC, bw - 20);
+		hud_text(11, w / 2, y + 98, "(SATELLITES PAGE)", hc.dim, HC, bw - 20);
+		hud_keys(s, "", "BACK");
+		ui_draw_banner(s);
+		return;
+	}
+	uint8_t status, done, total, passes;
+	ui_svc_satellite_scan_state(&status, &done, &total, &passes);
+	int rowh = 46, rows = 3;
+	if (hst.sel < hst.top)
+		hst.top = hst.sel;
+	if (hst.sel >= hst.top + rows)
+		hst.top = (uint8_t)(hst.sel - rows + 1);
+	for (int r = 0; r < rows && hst.top + r < n; r++) {
+		uint8_t i = (uint8_t)(hst.top + r);
+		satellite_record_brief_t rec;
+		satellite_frequency_profile_t pf;
+		if (!hud_sat_profile(i, &rec, &pf))
+			continue;
+		bool focus = i == hst.sel;
+		int ry = y + r * rowh;
+		hu_panel(x0, ry, bw, rowh - 2, 8, HU_TL | HU_BR, focus ? hc.amber : hc.panel, focus ? hc.white : hc.dim,
+			 focus ? 2 : 1);
+		color_t fg = focus ? hc.ink : hc.white, sub = focus ? hc.ink : hc.dim;
+		sb_init(&b, t1, sizeof t1);
+		sb_chr(&b, '[');
+		sb_u32(&b, (uint32_t)i + 1u, 2);
+		sb_str(&b, "] ");
+		hud_upper(t2, sizeof t2, rec.name);
+		sb_str(&b, t2);
+		radio_satellite_pass_t p;
+		int rw = 0;
+		if (hud_sat_next(i, &p)) {
+			sb_init(&b, t2, sizeof t2);
+			if (p.visible_now) {
+				sb_str(&b, "UP NOW");
+			} else {
+				sb_str(&b, "AOS ");
+				if (p.aos_minutes >= 60u) {
+					sb_u32(&b, p.aos_minutes / 60u, 1);
+					sb_chr(&b, 'H');
+				}
+				sb_u32(&b, p.aos_minutes % 60u, 1);
+				sb_chr(&b, 'M');
+			}
+			rw = hud_text(11, x0 + bw - 12, ry + 13, t2, focus ? hc.ink : p.visible_now ? hc.rx : hc.prim, HR,
+				      100) + 8;
+		} else if (status == RADIO_SAT_SCAN_RUNNING) {
+			rw = hud_text(11, x0 + bw - 12, ry + 13, "...", sub, HR, 40) + 8;
+		}
+		sb_init(&b, t1 + strlen(t1), sizeof t1 - strlen(t1));
+		hud_text(14, x0 + 10, ry + 13, t1, fg, HL, bw - 24 - rw);
+		sb_init(&b, t2, sizeof t2);
+		if (pf.rx_hz) {
+			char f[16];
+			hud_sat_mhz(f, sizeof f, pf.rx_hz);
+			sb_str(&b, "DN ");
+			sb_str(&b, f);
+			sb_str(&b, " // FM");
+		} else {
+			sb_str(&b, "NO RADIO PROFILE");
+		}
+		hud_text(11, x0 + 10, ry + 30, t2, sub, HL, bw - 90);
+		if (hud_sat_next(i, &p)) {
+			sb_init(&b, t2, sizeof t2);
+			sb_str(&b, "EL ");
+			sb_u32(&b, p.maximum_elevation_deg, 1);
+			hud_text(11, x0 + bw - 12, ry + 30, t2, sub, HR, 70);
+		}
+	}
+	// the chosen satellite's frequencies
+	satellite_record_brief_t rec;
+	satellite_frequency_profile_t pf;
+	int py = y + rows * rowh + 2, ph = HUD_BAR_Y - 3 - py;
+	hu_panel(x0, py, bw, ph, 9, HU_TR | HU_BL, hc.panel, hc.prim, 1);
+	if (hud_sat_profile(hst.sel, &rec, &pf) && pf.rx_hz) {
+		hud_sat_mhz(t2, sizeof t2, pf.tx_hz);
+		sb_init(&b, t1, sizeof t1);
+		sb_str(&b, "UP ");
+		sb_str(&b, t2);
+		hud_text(14, x0 + 10, py + 15, t1, hc.white, HL, bw / 2 + 10);
+		if (pf.tx_tone_tenths) {
+			sb_init(&b, t1, sizeof t1);
+			sb_str(&b, "PL ");
+			sb_u32(&b, pf.tx_tone_tenths / 10u, 1);
+			sb_chr(&b, '.');
+			sb_u32(&b, pf.tx_tone_tenths % 10u, 1);
+			hud_text(14, x0 + bw - 12, py + 15, t1, hc.amber, HR, 80);
+		}
+		hud_sat_mhz(t2, sizeof t2, pf.rx_hz);
+		sb_init(&b, t1, sizeof t1);
+		sb_str(&b, "DN ");
+		sb_str(&b, t2);
+		hud_text(14, x0 + 10, py + 40, t1, hc.prim, HL, bw / 2 + 10);
+		hud_text(14, x0 + bw - 12, py + 40, "FM", hc.prim, HR, 40);
+		hud_text(11, x0 + 10, py + ph - 13, satellite_frequency_needs_arm(rec.catalog_id) ? "KEY 1 SENDS THE ARM TONE" : "OK: TRACK THE PASS", hc.dim, HL, bw - 20);
+	} else if (status == RADIO_SAT_SCAN_RUNNING) {
+		hud_text(11, x0 + 10, py + ph / 2, "PREDICTING PASSES...", hc.dim, HL, bw - 20);
+	}
+	hud_keys(s, "TRACK", "BACK");
+	ui_draw_banner(s);
+}
+
+static void hud_sattrack_enter(void)
+{
+	hst.mode = HST_WATCH;
+	radio_req_satellite_tracking(HST_WATCH, hst.index);
+}
+
+static void hud_sattrack_stop(void)
+{
+	if (hst.mode != HST_OFF)
+		radio_req_satellite_tracking(HST_OFF, hst.index);
+	hst.mode = HST_OFF;
+}
+
+static bool hud_sattrack_key(const input_event_t *ev)
+{
+	if (ev->gesture != GESTURE_PRESS)
+		return false;
+	switch (ev->action) {
+	case ACT_SELECT:
+		if (hst.mode == HST_TUNE) {
+			hst.mode = HST_WATCH;	// the VFO back as it was; the pass stays on screen
+			radio_req_satellite_tracking(HST_WATCH, hst.index);
+			ui_toast("VFO RESTORED");
+		} else {
+			if (!ui_view()->vfo)
+				radio_req_vfo(true);
+			hst.mode = HST_TUNE;
+			radio_req_satellite_tracking(HST_TUNE, hst.index);
+		}
+		return true;
+	case ACT_DIGIT_1: {
+		satellite_record_brief_t rec;
+		if (hst.mode == HST_TUNE && ui_svc_satellite_summary(hst.index, &rec) &&
+		    satellite_frequency_needs_arm(rec.catalog_id)) {
+			ui_svc_satellite_arm();	// SO-50's 74.4 Hz timer tone, two seconds
+			ui_toast("ARMING: 74.4 HZ");
+		}
+		return true;
+	}
+	case ACT_BACK:
+		hud_sattrack_stop();
+		return false;	// and the screen closes
+	default:
+		return false;
+	}
+}
+
+// The sky from the radio: rings at 0, 30 and 60 degrees of elevation, north up, the pass's path, the satellite now
+static void hud_sky(int cx, int cy, int r, const satellite_path_view_t *path, bool up, int16_t el_tenths)
+{
+	hud_circle(cx, cy, r, hc.dim);
+	hud_circle(cx, cy, r * 2 / 3, hc.line);
+	hud_circle(cx, cy, r / 3, hc.line);
+	gfx_fill(cx - r, cy, 2 * r + 1, 1, hc.line);
+	gfx_fill(cx, cy - r, 1, 2 * r + 1, hc.line);
+	hud_text(11, cx, cy - r - 8, "N", hc.prim, HC, 12);
+	hud_text(11, cx + r + 9, cy, "E", hc.dim, HC, 12);
+	hud_text(11, cx, cy + r + 8, "S", hc.dim, HC, 12);
+	hud_text(11, cx - r - 9, cy, "W", hc.dim, HC, 12);
+	int px = 0, py = 0;
+	for (uint8_t i = 0; i < path->count && i < SATELLITE_PASS_PATH_POINTS; i++) {
+		int az = satellite_path_azimuth(path->points[i]), el = satellite_path_elevation(path->points[i]);
+		int rr = r * (90 - el) / 90;
+		int x = cx + hu_sin(az) * rr / 255, y = cy - hu_cos(az) * rr / 255;
+		if (i) {	// the leg from the last point, in steps
+			int dx = x - px, dy = y - py, n = (dx < 0 ? -dx : dx) > (dy < 0 ? -dy : dy) ? (dx < 0 ? -dx : dx) : (dy < 0 ? -dy : dy);
+			for (int k = 0; k <= n; k++)
+				gfx_fill(px + (n ? dx * k / n : 0), py + (n ? dy * k / n : 0), 2, 2, hc.rx);
+		}
+		px = x;
+		py = y;
+	}
+	if (up && path->count) {
+		int az = path->azimuth_deg, el = el_tenths > 0 ? el_tenths / 10 : 0;
+		int rr = r * (90 - el) / 90;
+		int x = cx + hu_sin(az) * rr / 255, y = cy - hu_cos(az) * rr / 255;
+		hud_circle(x, y, 5, hc.amber);
+		gfx_fill(x - 2, y - 2, 5, 5, hc.white);
+	}
+}
+
+static void hud_sattrack_draw(void)
+{
+	const radio_view_t *v = ui_view();
+	const ui_state_t *s = &ui_st;
+	int w = gfx_width(), x0 = HUD_PAD, bw = w - 2 * HUD_PAD;
+	static char t1[32], t2[32];
+	sbuf_t b;
+	radio_satellite_view_t sv;
+	satellite_path_view_t path;
+	satellite_record_brief_t rec;
+	satellite_frequency_profile_t pf;
+	memset(&sv, 0, sizeof sv);
+	memset(&path, 0, sizeof path);
+	ui_svc_satellite_view(&sv);
+	ui_svc_satellite_path(&path);
+	if (!hud_sat_profile(hst.index, &rec, &pf)) {
+		memset(&rec, 0, sizeof rec);
+		memset(&pf, 0, sizeof pf);
+	}
+	bool tuned = hst.mode == HST_TUNE && sv.tracking.tracking;
+	bool up = sv.valid && sv.visible_now;
+	gfx_clear(hc.bg);
+	hud_strip(v, s);
+
+	// the title band: the satellite, and the countdown to LOS (or to AOS)
+	hud_upper(t2, sizeof t2, rec.name);
+	sb_init(&b, t1, sizeof t1);
+	color_t cc = hc.prim;
+	if (up && sv.los_known) {
+		sb_str(&b, "LOS ");
+		hud_hms(&b, sv.los_in_s);
+		cc = hud_los_col(sv.los_in_s);
+	} else if (sv.valid && !up) {
+		sb_str(&b, "AOS ");
+		hud_hms(&b, sv.aos_in_s);
+	} else {
+		sb_str(&b, "NO PASS");
+		cc = hc.dim;
+	}
+	int y = hud_title(HUD_BODY_Y, t2, t1, cc);
+
+	// elevation now, the pass's highest, the azimuth
+	hu_panel(x0, y, bw, 22, 6, HU_TR | HU_BL, hc.panel, hc.dim, 1);
+	sb_init(&b, t1, sizeof t1);
+	sb_str(&b, "EL ");
+	if (up)
+		sb_u32(&b, (uint32_t)(sv.elevation_tenths > 0 ? sv.elevation_tenths / 10 : 0), 1);
+	else
+		sb_str(&b, "--");
+	hud_text(11, x0 + 10, y + 10, t1, up ? hc.white : hc.dim, HL, 70);
+	sb_init(&b, t1, sizeof t1);
+	sb_str(&b, "MAX ");
+	if (sv.valid)
+		sb_u32(&b, sv.maximum_elevation_tenths / 10u, 1);
+	else
+		sb_str(&b, "--");
+	hud_text(11, x0 + bw / 2, y + 10, t1, hc.white, HC, 80);
+	sb_init(&b, t1, sizeof t1);
+	sb_str(&b, "AZ ");
+	if (up)
+		sb_u32(&b, path.azimuth_deg, 1);
+	else
+		sb_str(&b, "--");
+	hud_text(11, x0 + bw - 12, y + 10, t1, up ? hc.white : hc.dim, HR, 70);
+	y += 25;
+
+	// the sky plot
+	int ph = 124;
+	hu_panel(x0, y, bw, ph, 9, HU_TL | HU_BR, hc.panel, hc.dim, 1);
+	gfx_fill(x0 + 8, y + 6, bw - 19, ph - 14, hc.deep);
+	hud_sky(x0 + bw / 2 - 1, y + ph / 2, ph / 2 - 20, &path, up, sv.elevation_tenths);
+	if (!sv.valid)
+		hud_text(11, x0 + 14, y + ph - 18, rec.name[0] ? "WORKING OUT THE PASS" : "", hc.dim, HL, bw - 30);
+	y += ph + 3;
+
+	// the radio: uplink with its tone, downlink, the Doppler, and what the radio is doing now
+	int bh = HUD_BAR_Y - 3 - y;
+	hu_panel(x0, y, bw, bh, 9, HU_TR | HU_BL, hc.panel, tuned ? hc.amber : hc.prim, tuned ? 2 : 1);
+	uint32_t up_hz = pf.tx_hz, dn_hz = pf.rx_hz;
+	if (tuned) {
+		up_hz = v->ch.tx_hz;
+		dn_hz = v->ch.rx_hz;
+	} else if (sv.tracking.nominal_rx_hz) {
+		up_hz = (uint32_t)((int64_t)sv.tracking.nominal_tx_hz + sv.tracking.tx_offset_hz);
+		dn_hz = (uint32_t)((int64_t)sv.tracking.nominal_rx_hz + sv.tracking.rx_offset_hz);
+	}
+	int ix = x0 + 10, tw = bw - 86;
+	hud_text(11, ix, y + 14, "UP", hc.dim, HL, 24);
+	hud_sat_mhz(t2, sizeof t2, up_hz);
+	int fw = hud_text(18, ix + 26, y + 14, up_hz ? t2 : "--", hc.white, HL, tw - 26);
+	(void)fw;
+	hud_text(11, ix, y + 37, "DN", hc.dim, HL, 24);
+	hud_sat_mhz(t2, sizeof t2, dn_hz);
+	hud_text(18, ix + 26, y + 37, dn_hz ? t2 : "--", hc.prim, HL, tw - 26);
+	int64_t dop = sv.tracking.rx_offset_hz;
+	sb_init(&b, t1, sizeof t1);
+	sb_str(&b, "DOP ");
+	sb_chr(&b, dop < 0 ? '-' : '+');
+	uint32_t ad = (uint32_t)(dop < 0 ? -dop : dop);
+	sb_u32(&b, ad / 1000u, 1);
+	sb_chr(&b, '.');
+	sb_u32(&b, ad % 1000u / 100u, 1);
+	sb_str(&b, "K");
+	if (!sv.valid) {
+		sb_init(&b, t1, sizeof t1);
+		sb_str(&b, tuned ? "TUNED" : "NOT TUNED");
+	}
+	if (pf.tx_tone_tenths) {
+		sb_str(&b, " PL ");
+		sb_u32(&b, pf.tx_tone_tenths / 10u, 1);
+		sb_chr(&b, '.');
+		sb_u32(&b, pf.tx_tone_tenths % 10u, 1);
+	}
+	hud_text(11, ix, y + bh - 11, t1, tuned ? hc.amber : hc.dim, HL, tw);
+	// the radio's state, large: TX red, RX green, standing by while tuned
+	int sx = x0 + bw - 72, sy = y + 8, sw2 = 60, sh = bh - 18;
+	if (tuned && v->state == RS_TX) {
+		hu_fill(sx, sy, sw2, sh, 6, HU_TL | HU_BR, hc.tx);
+		hud_text(24, sx + sw2 / 2, sy + sh / 2, "TX", hc.white, HC, sw2 - 8);
+	} else if (tuned && v->state == RS_RX) {
+		hu_fill(sx, sy, sw2, sh, 6, HU_TL | HU_BR, hc.rx);
+		hud_text(24, sx + sw2 / 2, sy + sh / 2, "RX", hc.ink, HC, sw2 - 8);
+	} else {
+		hu_edge(sx, sy, sw2, sh, 6, HU_TL | HU_BR, tuned ? hc.amber : hc.line);
+		hud_text(11, sx + sw2 / 2, sy + sh / 2, tuned ? "STBY" : "IDLE", tuned ? hc.amber : hc.line, HC, sw2 - 8);
+	}
+	hud_keys(s, tuned ? "UNTUNE" : "TUNE", "BACK");
+	ui_draw_banner(s);
+}
+
+const ui_scr_def_t hud_satsel_screen;
+const ui_scr_def_t hud_satsel_screen = {
+	.name = "satsel", .flags = SF_FIELD, .key = hud_satsel_key, .draw = hud_satsel_draw, .enter = hud_satsel_enter,
+};
+const ui_scr_def_t hud_sattrack_screen;
+const ui_scr_def_t hud_sattrack_screen = {
+	.name = "sattrack", .flags = SF_FIELD, .key = hud_sattrack_key, .draw = hud_sattrack_draw,
+	.enter = hud_sattrack_enter,
+};
+#endif
+
 // Where the caller is, when the name the radio shows has no place in it: the ID database's entry for the ID, then
 // the talker alias ("QD9ABC Christopher W, Boston MA": the words after its comma)
 static void hud_pop_place(const radio_view_t *v, bool db)
@@ -1249,6 +1703,10 @@ bool hud_tick(const radio_view_t *v, uint32_t now_ms)
 {
 	if (!hud_active())
 		return false;
+#if CONFIG_SATELLITE_TLE
+	if (hst.mode != HST_OFF && ui_frame()->scr != SCR_SATTRACK)
+		hud_sattrack_stop();
+#endif
 	if (v->scope.on && !hsc.stop_sent && ui_frame()->scr != SCR_SCOPE) {
 		radio_req_scope(0, 0, 0, 0);
 		hsc.stop_sent = true;
@@ -1359,7 +1817,11 @@ bool hud_home_key(const input_event_t *ev, const radio_view_t *v)
 		hp.cmd = false;
 		return true;
 	case ACT_DIGIT_3:
-		ui_toast("Sat Track: coming soon");
+#if CONFIG_SATELLITE_TLE
+		ui_push(SCR_SATSEL, 0);
+#else
+		ui_toast("Sat Track: not in this build");
+#endif
 		return true;
 	case ACT_DIGIT_4:
 		ui_push(SCR_SCOPE, 0);
@@ -1528,14 +1990,47 @@ static void hud_home_cmd(const radio_view_t *v, const ui_state_t *s)
 		}
 	}
 	hud_cmd_tile(x0, y, half + 1, 58, "GPS", g1, gc, g2, HU_TL | HU_BR);
+#if CONFIG_SATELLITE_TLE
+	{
+		// the next pass of any loaded satellite (the prediction runs once the radio has orbit data)
+		static char s1[24], s2[24];
+		radio_satellite_pass_t p;
+		satellite_record_brief_t rec;
+		if (!hst.scanned && ui_svc_satellite_count() > 0) {
+			ui_svc_satellite_scan(true);
+			hst.scanned = true;
+		}
+		if (ui_svc_satellite_pass(0, &p) && ui_svc_satellite_summary(p.record_index, &rec)) {
+			hud_upper(s1, sizeof s1, rec.name);
+			sb_init(&b, s2, sizeof s2);
+			if (p.visible_now) {
+				sb_str(&b, "UP NOW");
+			} else {
+				sb_str(&b, "AOS ");
+				if (p.aos_minutes >= 60u) {
+					sb_u32(&b, p.aos_minutes / 60u, 1);
+					sb_chr(&b, 'H');
+				}
+				sb_u32(&b, p.aos_minutes % 60u, 1);
+				sb_chr(&b, 'M');
+			}
+			hud_cmd_tile(x0 + half - 1, y, bw - half + 1, 58, "SAT PASS", s1, p.visible_now ? hc.rx : hc.white, s2,
+				     HU_TR | HU_BL);
+		} else {
+			hud_cmd_tile(x0 + half - 1, y, bw - half + 1, 58, "SAT PASS", "--:--", hc.line,
+				     ui_svc_satellite_count() ? "PREDICTING" : "NO DATA", HU_TR | HU_BL);
+		}
+	}
+#else
 	hud_cmd_tile(x0 + half - 1, y, bw - half + 1, 58, "SAT PASS", "--:--", hc.line, "NO DATA", HU_TR | HU_BL);
+#endif
 	y += 60;
 
 	// the shortcuts
 	int kh = (HUD_BAR_Y - 2 - y) / 2;
 	hud_cmd_key(x0, y, half + 1, kh, '1', "RADIO", "VIEW", true);
 	hud_cmd_key(x0 + half - 1, y, bw - half + 1, kh, '2', "SCAN", s->scanning ? "ON" : "START", true);
-	hud_cmd_key(x0, y + kh, half + 1, kh, '3', "SAT TRK", "SOON", false);
+	hud_cmd_key(x0, y + kh, half + 1, kh, '3', "SAT TRK", CONFIG_SATELLITE_TLE ? "PASSES" : "NOT BUILT", CONFIG_SATELLITE_TLE);
 	hud_cmd_key(x0 + half - 1, y + kh, bw - half + 1, kh, '4', "SCOPE", "1.2 MHZ", true);
 	hud_keys(s, "MENU", "");
 }
