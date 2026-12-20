@@ -64,4 +64,4 @@ jobs:
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then echo "$TAG already exists: use a new number"; exit 1; fi
           (cd dist && sha256sum -c SHA256SUMS)
           gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Capsule+ v$VERSION" \
-            --notes "Capsule+ v$VERSION for the Baofeng DM-32UV. Install it with the Capsule+ Flasher. The image holds no AMBE codec: the radio keeps its own."
+            --notes "Capsule+ v$VERSION for the Baofeng DM-32UV. Install it with the Capsule+ Flasher. Two images: capsule-plus-dm32 (English) and capsule-plus-dm32-es (Spanish). Neither holds the AMBE codec: the radio keeps its own."

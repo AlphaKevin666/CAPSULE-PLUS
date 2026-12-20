@@ -9,7 +9,8 @@
    that commit on every build, so the image is the pin plus Capsule+ and nothing else).
 2. Copies Capsule+'s own files (src/) over it and applies its patches (patches/*.patch, in name order).
 3. Writes the release number into core/ui/capsule_plus_version.h.
-4. Builds with make (csky-elf-gcc on PATH: the C-SKY build image, see .github/workflows/build.yml).
+4. Builds two images with make (csky-elf-gcc on PATH: the C-SKY build image, see .github/workflows/build.yml): the main
+   one in English, and the Spanish one (make VARIANT=es, src/config/variants/es.mk).
 5. Packages the codec-less image and its manifest into --out as capsule-plus-<board>-<version>.bin / .json, with
    SHA256SUMS and the license texts. Flashing it keeps the radio's own codec.
 
@@ -72,29 +73,38 @@ def prepare(tree, version):
     run('git', 'submodule', 'update', '--init', '--depth=1', 'third_party/FreeRTOS-Kernel', cwd=tree)
 
 
-def package(tree, board, version, dist):
+# The images a release carries: the main one (English) and the Spanish one (src/config/variants/es.mk)
+VARIANTS = ('', 'es')
+
+
+def package(tree, board, version, dist, variant, sums):
     dist.mkdir(parents=True, exist_ok=True)
     tmp = tree / 'build' / 'release'
     if tmp.exists():
         shutil.rmtree(tmp)
     commit = out('git', 'rev-parse', 'HEAD', cwd=ROOT) if (ROOT / '.git').exists() else out('git', 'rev-parse', 'HEAD', cwd=tree)
-    run('python3', 'tools/release.py', '--board', board, '--version', 'v' + version, '--git', commit,
-        '--bin', f'build/{board}/rfoundry_{board}.bin', '--out', tmp, cwd=tree)
-    sums = []
+    bdir = board + ('-' + variant if variant else '')
+    extra = ['--variant', variant] if variant else []
+    run('python3', 'tools/release.py', '--board', board, '--version', 'v' + version, '--git', commit, *extra,
+        '--bin', f'build/{bdir}/rfoundry_{board}.bin', '--out', tmp, cwd=tree)
+    stem = 'capsule-plus-%s-%s' % (bdir, version)
     for src in sorted(tmp.iterdir()):
         if src.name == 'SHA256SUMS':
             continue
-        name = 'capsule-plus-%s-%s%s' % (board, version, src.suffix)
+        name = stem + src.suffix
         data = src.read_bytes()
         if src.suffix == '.json':
             man = json.loads(data)
             old_bin = next((p.name for p in tmp.iterdir() if p.suffix == '.bin'), None)
             text = json.dumps(man, indent=1)
             if old_bin:
-                text = text.replace(old_bin, 'capsule-plus-%s-%s.bin' % (board, version))
+                text = text.replace(old_bin, stem + '.bin')
             data = (text + '\n').encode()
         (dist / name).write_bytes(data)
         sums.append('%s  %s\n' % (hashlib.sha256(data).hexdigest(), name))
+
+
+def finish(tree, dist, sums):
     (dist / 'SHA256SUMS').write_text(''.join(sums))
     # the license texts go with the image: Capsule+'s, the base firmware's (MIT, its copyright notice) and the font's
     shutil.copy(ROOT / 'LICENSE', dist / 'LICENSE-Capsule-Plus.txt')
@@ -119,8 +129,12 @@ def main():
     prepare(tree, args.version)
     if args.prepare_only:
         return
-    run('make', '-j%d' % args.jobs, 'BOARD=' + args.board, 'all', 'stack-check', cwd=tree)
-    package(tree, args.board, args.version, args.out.resolve())
+    dist, sums = args.out.resolve(), []
+    for variant in VARIANTS:
+        extra = ['VARIANT=' + variant] if variant else []
+        run('make', '-j%d' % args.jobs, 'BOARD=' + args.board, *extra, 'all', 'stack-check', cwd=tree)
+        package(tree, args.board, args.version, dist, variant, sums)
+    finish(tree, dist, sums)
 
 
 if __name__ == '__main__':
