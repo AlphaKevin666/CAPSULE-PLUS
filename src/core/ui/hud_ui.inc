@@ -12,6 +12,8 @@
 
 #include "codeplug/dmr_iddb.h"
 #include "ui_nav.h"
+#include "codeplug/codeplug_kv.h"
+#include "storage/storage.h"
 #if CONFIG_SATELLITE_TLE
 #include "satellite/frequency.h"
 #include "satellite/path.h"
@@ -927,6 +929,7 @@ static void hud_home_dual(const radio_view_t *v, const ui_state_t *s)
 #define HUD_POP_MS	15000u
 #define HUD_POP_LINGER	3000u
 
+static uint32_t hud_now_ms;	// the last tick's time (hud_tick)
 static struct {
 	bool cmd;		// Home shows the Command Center (else the radio screen)
 	bool shown, held;	// the Incoming RX window
@@ -934,12 +937,16 @@ static struct {
 	uint32_t src, since, last;
 	int16_t dbm;		// the call's level, for the window's meter
 	bool live;
+	bool buddy;		// the call heard is a buddy's: the window opens on any Home screen
+	uint32_t heard_src, heard_ms;	// the last caller and when (# adds them to the buddies)
 	uint32_t closed;	// the call the window was closed on: it stays closed until that call ends
 	char call[24], name[32], loc[40], tg[40];
 } hp = { .cmd = true, .pane = 0xFF };
 
 static bool hud_pop_context(const ui_state_t *s)
 {
+	if (hp.buddy)
+		return true;
 #if CONFIG_DUAL_WATCH
 	if (s->dual.on)
 		return true;
@@ -1827,6 +1834,233 @@ const ui_scr_def_t hud_sattrack_screen = {
 };
 #endif
 
+// ---- Buddies on the air ---------------------------------------------------------------------------------------------
+
+// Stations to be told about: when one keys up, the Incoming RX window opens on any Home screen with BUDDY ON THE AIR
+// and a chime. # adds the caller (the one heard now, or the last in two minutes) or takes them off; the list is on
+// Command Center key 5. Codeplug records CODEPLUG_KEY_BUDDY..+15 as Capsule keeps them (kind, ID little-endian, label),
+// so a radio moved over from Capsule keeps its buddies. Capsule+ adds and matches DMR IDs
+#define HUD_BUDDY_KEY	0x7D00u
+#define HUD_BUDDY_MAX	16u
+#define HUD_BUDDY_DMR	1u
+typedef struct {
+	uint16_t key;
+	uint32_t id;
+	char label[17];
+} hud_buddy_t;
+static struct {
+	hud_buddy_t list[HUD_BUDDY_MAX], add;
+	uint8_t n;
+	uint16_t remove_key;
+	volatile bool loaded, busy;
+} hbd;
+
+static void hud_buddy_load(void)
+{
+	static codeplug_kv_cursor_t c;
+	static uint8_t rec[5 + 16];
+	uint16_t key;
+	int len;
+	uint8_t n = 0;
+	codeplug_kv_begin(&c, HUD_BUDDY_KEY, HUD_BUDDY_KEY + HUD_BUDDY_MAX - 1u);
+	while (n < HUD_BUDDY_MAX && (len = codeplug_kv_next(&c, &key, rec, sizeof rec)) >= 0) {
+		if (len < 5 || rec[0] != HUD_BUDDY_DMR)
+			continue;
+		hud_buddy_t *b = &hbd.list[n++];
+		b->key = key;
+		b->id = (uint32_t)rec[1] | ((uint32_t)rec[2] << 8) | ((uint32_t)rec[3] << 16) | ((uint32_t)rec[4] << 24);
+		size_t l = (size_t)len - 5u;
+		if (l > sizeof b->label - 1u)
+			l = sizeof b->label - 1u;
+		memcpy(b->label, rec + 5, l);
+		b->label[l] = 0;
+	}
+	hbd.n = n;
+	hbd.loaded = true;
+	hbd.busy = false;
+	ui_dirty();
+}
+
+static void hud_buddy_load_job(void *ctx)
+{
+	(void)ctx;
+	hud_buddy_load();
+}
+
+static void hud_buddy_job(void *ctx)
+{
+	(void)ctx;
+	static uint8_t rec[5 + 16];
+	bool ok;
+	if (hbd.remove_key) {
+		ok = codeplug_kv_remove(hbd.remove_key);
+		hbd.remove_key = 0;
+	} else {
+		uint16_t key = HUD_BUDDY_KEY;	// the first key no buddy has
+		for (bool clash = true; clash && key < HUD_BUDDY_KEY + HUD_BUDDY_MAX;) {
+			clash = false;
+			for (uint8_t i = 0; i < hbd.n; i++)
+				if (hbd.list[i].key == key) {
+					clash = true;
+					key++;
+					break;
+				}
+		}
+		size_t l = strlen(hbd.add.label);
+		rec[0] = HUD_BUDDY_DMR;
+		for (int k = 0; k < 4; k++)
+			rec[1 + k] = (uint8_t)(hbd.add.id >> (8 * k));
+		memcpy(rec + 5, hbd.add.label, l);
+		ok = key < HUD_BUDDY_KEY + HUD_BUDDY_MAX && codeplug_kv_set(key, rec, (uint16_t)(5u + l));
+	}
+	if (!ok)
+		ui_toast("BUDDIES: NOT SAVED");
+	hud_buddy_load();
+}
+
+static uint8_t hud_buddy_count(void)
+{
+	if (!hbd.loaded && !hbd.busy && !storage_job_busy()) {
+		hbd.busy = true;	// before the post: the storage task may finish the job first
+		if (!storage_job_post(hud_buddy_load_job, NULL))
+			hbd.busy = false;
+	}
+	return hbd.n;
+}
+
+static int hud_buddy_find(uint32_t id)
+{
+	for (uint8_t i = 0; i < hud_buddy_count(); i++)
+		if (hbd.list[i].id == id)
+			return i;
+	return -1;
+}
+
+// Add the station, or take them off when they are a buddy already
+static void hud_buddy_toggle(uint32_t id, const char *label)
+{
+	if (!hbd.loaded || hbd.busy || storage_job_busy() || id == 0) {
+		ui_toast("BUDDIES: TRY AGAIN");
+		return;
+	}
+	int i = hud_buddy_find(id);
+	if (i < 0 && hbd.n >= HUD_BUDDY_MAX) {
+		ui_toast("BUDDIES: LIST FULL (16)");
+		return;
+	}
+	hbd.remove_key = i >= 0 ? hbd.list[i].key : 0;
+	hbd.add.id = id;
+	str_copy(hbd.add.label, sizeof hbd.add.label, label);
+	hbd.busy = true;
+	if (storage_job_post(hud_buddy_job, NULL))
+		ui_toast(i >= 0 ? "REMOVED FROM BUDDIES" : "ADDED TO BUDDIES");
+	else
+		hbd.busy = false;
+}
+
+// The buddies list (Command Center key 5): OK on a row asks, OK again takes the buddy off
+static uint8_t hbd_sel, hbd_top;
+static int hbd_ask = -1;
+
+static void hud_buddies_enter(void)
+{
+	hbd_sel = 0;
+	hbd_ask = -1;
+	hud_buddy_count();
+}
+
+static bool hud_buddies_key(const input_event_t *ev)
+{
+	if (ev->gesture != GESTURE_PRESS && ev->gesture != GESTURE_REPEAT)
+		return false;
+	uint8_t n = hud_buddy_count();
+	switch (ev->action) {
+	case ACT_NAV_UP:
+	case ACT_NAV_DOWN:
+		if (n)
+			hbd_sel = (uint8_t)(ev->action == ACT_NAV_UP ? (hbd_sel ? hbd_sel - 1 : n - 1) : (hbd_sel + 1u < n ? hbd_sel + 1 : 0));
+		hbd_ask = -1;
+		return true;
+	case ACT_SELECT:
+		if (hbd_sel >= n)
+			return true;
+		if (hbd_ask != hbd_sel) {
+			hbd_ask = hbd_sel;
+			return true;
+		}
+		hud_buddy_toggle(hbd.list[hbd_sel].id, hbd.list[hbd_sel].label);
+		hbd_ask = -1;
+		if (hbd_sel && hbd_sel + 1u >= n)
+			hbd_sel--;
+		return true;
+	default:
+		return false;
+	}
+}
+
+static void hud_buddies_draw(void)
+{
+	const radio_view_t *v = ui_view();
+	const ui_state_t *s = &ui_st;
+	int w = gfx_width(), x0 = HUD_PAD, bw = w - 2 * HUD_PAD;
+	static char t1[32], t2[32];
+	sbuf_t b;
+	uint8_t n = hud_buddy_count();
+	gfx_clear(hc.bg);
+	hud_strip(v, s);
+	sb_init(&b, t1, sizeof t1);
+	sb_u32(&b, n, 1);
+	sb_str(&b, "/16");
+	int y = hud_title(HUD_BODY_Y, "BUDDIES", t1, hc.amber);
+	if (n == 0) {
+		hu_panel(x0, y + 10, bw, 96, 9, HU_TL | HU_BR, hc.panel, hc.amber, 1);
+		hud_text(14, w / 2, y + 34, "NO BUDDIES YET", hc.amber, HC, bw - 20);
+		hud_text(11, w / 2, y + 60, "PRESS # WHILE A STATION", hc.dim, HC, bw - 20);
+		hud_text(11, w / 2, y + 78, "IS HEARD TO ADD THEM", hc.dim, HC, bw - 20);
+		hud_keys(s, "", "BACK");
+		ui_draw_banner(s);
+		return;
+	}
+	int rowh = 46, rows = (HUD_BAR_Y - 3 - y) / rowh;
+	if (hbd_sel >= n)
+		hbd_sel = (uint8_t)(n - 1);
+	if (hbd_sel < hbd_top)
+		hbd_top = hbd_sel;
+	if (hbd_sel >= hbd_top + rows)
+		hbd_top = (uint8_t)(hbd_sel - rows + 1);
+	for (int r = 0; r < rows && hbd_top + r < n; r++) {
+		uint8_t i = (uint8_t)(hbd_top + r);
+		const hud_buddy_t *bd = &hbd.list[i];
+		bool focus = i == hbd_sel, ask = focus && hbd_ask == (int)i;
+		int ry = y + r * rowh;
+		hu_panel(x0, ry, bw, rowh - 2, 8, HU_TL | HU_BR, ask ? hc.tx : focus ? hc.amber : hc.panel,
+			 focus ? hc.white : hc.dim, focus ? 2 : 1);
+		color_t fg = focus ? hc.ink : hc.white, sub = focus ? hc.ink : hc.dim;
+		// the star badge
+		int sx = x0 + 14, sy = ry + rowh / 2 - 1;
+		for (int k = 0; k < 5; k++)
+			gfx_fill(sx - k, sy - 4 + k, 2 * k + 1, 1, focus ? hc.ink : hc.amber),
+			gfx_fill(sx - k, sy + 4 - k, 2 * k + 1, 1, focus ? hc.ink : hc.amber);
+		hud_upper(t1, sizeof t1, bd->label);
+		hud_text(18, x0 + 28, ry + 15, t1, fg, HL, bw - 40);
+		sb_init(&b, t2, sizeof t2);
+		if (ask) {
+			sb_str(&b, "OK AGAIN: REMOVE");
+		} else {
+			sb_str(&b, "ID ");
+			sb_u32(&b, bd->id, 1);
+		}
+		hud_text(11, x0 + 28, ry + 33, t2, sub, HL, bw - 40);
+	}
+	hud_keys(s, "REMOVE", "BACK");
+	ui_draw_banner(s);
+}
+
+const ui_scr_def_t hud_buddies_screen;
+const ui_scr_def_t hud_buddies_screen = {
+	.name = "buddies", .flags = SF_FIELD, .key = hud_buddies_key, .draw = hud_buddies_draw, .enter = hud_buddies_enter,
+};
+
 // Where the caller is, when the name the radio shows has no place in it: the ID database's entry for the ID, then
 // the talker alias ("QD9ABC Christopher W, Boston MA": the words after its comma)
 static void hud_pop_place(const radio_view_t *v, bool db)
@@ -1874,6 +2108,7 @@ bool hud_tick(const radio_view_t *v, uint32_t now_ms)
 {
 	if (!hud_active())
 		return false;
+	hud_now_ms = now_ms;
 #if CONFIG_SATELLITE_TLE
 	if (hst.mode != HST_OFF && ui_frame()->scr != SCR_SATTRACK)
 		hud_sattrack_stop();
@@ -1890,28 +2125,42 @@ bool hud_tick(const radio_view_t *v, uint32_t now_ms)
 	if (live)
 		src = v->dmr.call.src;
 #endif
-	if (!live)
+	if (!live) {
 		hp.closed = 0;
-	if (live && src != hp.closed && hud_pop_context(&ui_st)) {
-		if (!hp.shown || src != hp.src) {
+		hp.buddy = false;
+	} else {
+		if (src != hp.heard_src || now_ms - hp.heard_ms > 5000u) {
+			bool b = hud_buddy_find(src) >= 0;
+			if (b && !(hp.buddy && src == hp.heard_src))
+				ui_svc_beep(UI_BEEP_MESSAGE);	// a buddy on the air
+			hp.buddy = b;
 #if CONFIG_DMR
-			sbuf_t b;
-			hud_split_caller(hud_caller_text(src, v->dmr.call.src_name), src, hp.call, sizeof hp.call,
-					 hp.name, sizeof hp.name, hp.loc, sizeof hp.loc);
-			sb_init(&b, hp.tg, sizeof hp.tg);
-			sb_target(&b, v->dmr.call.dst, !v->dmr.call.group, v->dmr.call.dst_name);
+			if (src != hp.src) {	// the caller's text now, for # as well as the window
+				sbuf_t b2;
+				hud_split_caller(hud_caller_text(src, v->dmr.call.src_name), src, hp.call, sizeof hp.call,
+						 hp.name, sizeof hp.name, hp.loc, sizeof hp.loc);
+				sb_init(&b2, hp.tg, sizeof hp.tg);
+				sb_target(&b2, v->dmr.call.dst, !v->dmr.call.group, v->dmr.call.dst_name);
+				hp.src = src;
+				hp.shown = false;
+				hud_pop_place(v, true);
+			}
 #endif
+		}
+		hp.heard_src = src;
+		hp.heard_ms = now_ms;
+	}
+	if (live && src != hp.closed && hud_pop_context(&ui_st)) {
+		if (!hp.shown) {
 			hp.pane = 0xFF;
 #if CONFIG_DUAL_WATCH
 			for (int i = 0; i < 2; i++)
 				if (ui_st.dual.on && ui_st.dual.pane[i].rx)
 					hp.pane = (uint8_t)i;
 #endif
-			if (src != hp.src || !hp.held)
+			if (!hp.held)
 				hp.since = now_ms;
-			hp.src = src;
 			hp.shown = true;
-			hud_pop_place(v, true);
 			redraw = true;
 		} else if (!hp.loc[0]) {
 			hud_pop_place(v, false);
@@ -1956,6 +2205,11 @@ bool hud_home_key(const input_event_t *ev, const radio_view_t *v)
 	if (!hud_active() || !hud_home_ok(v))
 		return false;
 	bool press = ev->gesture == GESTURE_PRESS;
+	if (press && ev->action == ACT_CONTEXT && !ui_st.entry && !ui_st.scanning && hp.heard_src &&
+	    hud_now_ms - hp.heard_ms < 120000u) {
+		hud_buddy_toggle(hp.heard_src, hp.call[0] ? hp.call : "");
+		return true;
+	}
 	if (hp.shown && hud_pop_context(&ui_st)) {
 		if (press && ev->action == ACT_SELECT) {
 			hp.held = !hp.held;
@@ -1996,6 +2250,9 @@ bool hud_home_key(const input_event_t *ev, const radio_view_t *v)
 		return true;
 	case ACT_DIGIT_4:
 		ui_push(SCR_SCOPE, 0);
+		return true;
+	case ACT_DIGIT_5:
+		ui_push(SCR_BUDDIES, 0);
 		return true;
 	case ACT_BACK:
 		return true;
@@ -2213,12 +2470,18 @@ static void hud_popup(const ui_state_t *s)
 	int w = gfx_width();
 	int x0 = HUD_PAD + 6, bw = w - 2 * x0, y0 = HUD_BODY_Y + 18, h = 212;
 	gfx_fill(x0 - 5, y0 - 5, bw + 10, h + 10, hc.bg);
-	hu_panel(x0, y0, bw, h, 14, HU_TL | HU_BR, hc.panel, hc.rx, 2);
+	hu_panel(x0, y0, bw, h, 14, HU_TL | HU_BR, hc.panel, hp.buddy ? hc.amber : hc.rx, 2);
 	hu_corner(x0 + bw - 5, y0, -1, 1, 22, hc.bright);
 	hu_corner(x0, y0 + h - 8, 1, -1, 22, hc.bright);
 	int ix = x0 + 12, iw = bw - 27, cy = y0 + 15;
-	hu_chev(ix, cy, 10, hc.rx);
-	hud_text(11, ix + 16, cy, "INCOMING RX", hc.rx, HL, iw - 60);
+	if (hp.buddy) {	// a gold star and the buddy line
+		for (int k = 0; k < 6; k++)
+			gfx_fill(ix + 5 - k, cy - 5 + k, 2 * k + 1, 1, hc.amber), gfx_fill(ix + 5 - k, cy + 5 - k, 2 * k + 1, 1, hc.amber);
+		hud_text(11, ix + 16, cy, "BUDDY ON THE AIR", hc.amber, HL, iw - 44);
+	} else {
+		hu_chev(ix, cy, 10, hc.rx);
+		hud_text(11, ix + 16, cy, "INCOMING RX", hc.rx, HL, iw - 60);
+	}
 	if (hp.pane <= 1)
 		hu_tag(ix + iw - 22, cy - 8, 22, 16, hp.pane ? "B" : "A", hc.rx, 0, hc.ink);
 	hu_ruler(ix, y0 + 29, iw);

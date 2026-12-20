@@ -1598,7 +1598,7 @@ index a533490..47efc7f 100644
  		ui_st.scanning = scanning;
  		dirty = true;
 diff --git a/core/ui/ui_menus.c b/core/ui/ui_menus.c
-index 7b1c44e..40c785a 100644
+index 7b1c44e..4cec065 100644
 --- a/core/ui/ui_menus.c
 +++ b/core/ui/ui_menus.c
 @@ -1,5 +1,6 @@
@@ -1620,7 +1620,7 @@ index 7b1c44e..40c785a 100644
  extern const ui_scr_def_t ui_fixed_pos_screen;	// ui_position.c
  #endif
  extern const ui_scr_def_t ui_gps_screen;	// ui_gps.c
-+extern const ui_scr_def_t hud_scope_screen;	// hud_ui.inc (Capsule+)
++extern const ui_scr_def_t hud_scope_screen, hud_buddies_screen;	// hud_ui.inc (Capsule+)
 +#if CONFIG_SATELLITE_TLE
 +extern const ui_scr_def_t hud_satsel_screen, hud_sattrack_screen;	// hud_ui.inc (Capsule+)
 +#endif
@@ -1657,12 +1657,13 @@ index 7b1c44e..40c785a 100644
  	for (unsigned i = 0; i < RFOUNDRY_ABOUT_THIRD_PARTY_COUNT; i++) {
  		sb_chr(&b, '\n');
  		sb_str(&b, about_third[i][0]);
-@@ -7705,6 +7708,11 @@ const ui_scr_def_t *const ui_scr[SCR_COUNT] = {
+@@ -7705,6 +7708,12 @@ const ui_scr_def_t *const ui_scr[SCR_COUNT] = {
  #endif
  #if CONFIG_GPS_SKY
  	[SCR_GPS] = &ui_gps_screen,
 +#endif
 +	[SCR_SCOPE] = &hud_scope_screen,
++	[SCR_BUDDIES] = &hud_buddies_screen,
 +#if CONFIG_SATELLITE_TLE
 +	[SCR_SATSEL] = &hud_satsel_screen,
 +	[SCR_SATTRACK] = &hud_sattrack_screen,
@@ -1670,7 +1671,7 @@ index 7b1c44e..40c785a 100644
  #if CONFIG_CRASH_SCREEN
  	[SCR_CRASH] = &crash_screen,
 diff --git a/core/ui/ui_nav.h b/core/ui/ui_nav.h
-index ec79772..11aca80 100644
+index ec79772..e63d384 100644
 --- a/core/ui/ui_nav.h
 +++ b/core/ui/ui_nav.h
 @@ -1,5 +1,6 @@
@@ -1680,12 +1681,13 @@ index ec79772..11aca80 100644
  // Inside the UI: the navigation stack, the screen table and the helpers the screens share (ui_app.c, ui_menus.c,
  // ui_find.c). Not for other packages.
  #ifndef UI_NAV_H
-@@ -45,6 +46,8 @@ typedef enum {
+@@ -45,6 +46,9 @@ typedef enum {
  #if CONFIG_BACKLIGHT_TEST
  	SCR_BL_TEST,			// Settings > Advanced > Backlight tests
  #endif
 +	SCR_SCOPE,			// Capsule+ band scope (hud_ui.inc)
 +	SCR_SATSEL, SCR_SATTRACK,	// Capsule+ satellites (hud_ui.inc; CONFIG_SATELLITE_TLE)
++	SCR_BUDDIES,			// Capsule+ buddies list (hud_ui.inc)
  	SCR_COUNT
  } ui_scr_t;
  
@@ -1852,7 +1854,7 @@ index ad6467c..d6b5181 100644
  	uint32_t end = 0;
  	for (unsigned i = 0; i < sizeof(ends) / sizeof(ends[0]); i++) {
 diff --git a/tests/host/sim/ui_sim.c b/tests/host/sim/ui_sim.c
-index e8783fb..e8a406c 100644
+index e8783fb..b4e659f 100644
 --- a/tests/host/sim/ui_sim.c
 +++ b/tests/host/sim/ui_sim.c
 @@ -1,5 +1,6 @@
@@ -1862,7 +1864,7 @@ index e8783fb..e8a406c 100644
  // The UI host simulator (ui_sim.h). Everything core/ui needs from the firmware is simulated here: the board
  // descriptor, hal_millis, the radio core (radio_get_view / radio_req_*), the codeplug, the host link and the
  // services other packages own (ui_svc.h; the settings store is the weak one from ui_svc_stub.c).
-@@ -1445,6 +1446,176 @@ void radio_req_vfo_set(uint32_t hz)
+@@ -1445,6 +1446,219 @@ void radio_req_vfo_set(uint32_t hz)
  	view.ch.tx_hz = vfo_tx_hz;
  	changed();
  }
@@ -1991,6 +1993,49 @@ index e8783fb..e8a406c 100644
 +}
 +#endif
 +
++// Capsule+ buddies: a tiny key store in memory, and storage jobs that run at once
++#include "codeplug/codeplug_kv.h"
++#include "storage/storage.h"
++static struct { uint16_t key; uint8_t len; uint8_t v[32]; } sim_kv[24];
++bool storage_job_busy(void) { return false; }
++bool storage_job_post(storage_job_fn fn, void *ctx) { fn(ctx); return true; }
++void codeplug_kv_begin(codeplug_kv_cursor_t *c, uint16_t lo, uint16_t hi)
++{
++	memset(c, 0, sizeof *c);
++	c->lo = lo;
++	c->hi = hi;
++}
++int codeplug_kv_next(codeplug_kv_cursor_t *c, uint16_t *key, void *buf, uint16_t max)
++{
++	for (; c->at < 24u; c->at++)
++		if (sim_kv[c->at].key >= c->lo && sim_kv[c->at].key <= c->hi && sim_kv[c->at].key) {
++			unsigned i = c->at++;
++			*key = sim_kv[i].key;
++			uint16_t l = sim_kv[i].len < max ? sim_kv[i].len : max;
++			memcpy(buf, sim_kv[i].v, l);
++			return l;
++		}
++	return -1;
++}
++bool codeplug_kv_set(uint16_t key, const void *value, uint16_t len)
++{
++	for (unsigned i = 0; i < 24u; i++)
++		if (sim_kv[i].key == key || sim_kv[i].key == 0) {
++			sim_kv[i].key = key;
++			sim_kv[i].len = (uint8_t)(len > 32u ? 32u : len);
++			memcpy(sim_kv[i].v, value, sim_kv[i].len);
++			return true;
++		}
++	return false;
++}
++bool codeplug_kv_remove(uint16_t key)
++{
++	for (unsigned i = 0; i < 24u; i++)
++		if (sim_kv[i].key == key)
++			sim_kv[i].key = 0;
++	return true;
++}
++
 +// Capsule+ band scope: a finished pass at once, three signals at fixed places in the span; while it is on, the
 +// tick below makes another pass every 1.2 s (the radio's sweep time), the noise a little different each time
 +static void sim_scope_pass(void)
@@ -2039,7 +2084,7 @@ index e8783fb..e8a406c 100644
  void radio_req_vfo_tx(uint32_t hz)
  {
  	if (!view.vfo || sim_tx_band(hz ? hz : vfo_rx_hz) < 0)
-@@ -2305,6 +2476,11 @@ static void step(void)
+@@ -2305,6 +2519,11 @@ static void step(void)
  		strcpy(ev.name, contact_name(check_id, false));
  		ui_notify(&ev);
  	}
