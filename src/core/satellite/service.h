@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 The RadioFoundry Authors
+// Copyright (c) 2026 Capsule+ (W5ADH) (changes)
 // Host-testable coordination for satellite pass scans and tracking requests.
 #ifndef SATELLITE_SERVICE_H
 #define SATELLITE_SERVICE_H
@@ -79,6 +80,8 @@ typedef struct {
 	uint32_t scan_completed_ms;
 	uint32_t next_scan_ms;
 	uint32_t store_generation;
+	satellite_ground_view_t ground;	// Capsule+
+	int64_t ground_utc_s;
 } satellite_service_t;
 
 void satellite_service_set_lock(void (*set_locked)(bool locked));
@@ -92,6 +95,7 @@ void satellite_service_scan_step(satellite_service_t *service, uint32_t now_ms);
 bool satellite_service_tick(satellite_service_t *service, uint32_t now_ms,
 			    const satellite_service_channel_t *channel, satellite_service_update_t *update);
 void satellite_service_live_view(const satellite_service_t *service, satellite_service_live_view_t *view);
+void satellite_service_ground_view(const satellite_service_t *service, satellite_ground_view_t *ground);
 void satellite_service_path_view(const satellite_service_t *service, satellite_path_view_t *path);
 void satellite_service_scan_state(const satellite_service_t *service, uint8_t *status, uint8_t *completed,
 				  uint8_t *total, uint8_t *passes, int64_t *start_utc_s, uint32_t *start_ms);

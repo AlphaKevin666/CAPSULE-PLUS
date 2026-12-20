@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 The RadioFoundry Authors
+// Copyright (c) 2026 Capsule+ (W5ADH) (changes)
 // Pass-scan and tracking request coordination without RTOS or radio-state-machine dependencies.
 #include <string.h>
 #include "config.h"
@@ -393,6 +394,44 @@ __attribute__((noinline)) void satellite_service_scan_step(satellite_service_t *
 	unlock();
 }
 
+// Capsule+: the ground track for the screen's globe, worked out again every 30 s of satellite time
+static void satellite_ground_update(satellite_service_t *service)
+{
+	satellite_tracking_t *t = &service->tracking;
+	satellite_ground_view_t *g = &service->ground;
+	if (!t->enabled || t->last_utc_s == 0) {
+		g->valid = false;
+		return;
+	}
+	if (g->valid && t->last_utc_s - service->ground_utc_s < 30)
+		return;
+	service->ground_utc_s = t->last_utc_s;
+	int64_t start = t->last_utc_s - (int64_t)(SATELLITE_GROUND_POINTS / 2u) * SATELLITE_GROUND_STEP_S;
+	uint8_t n = 0;
+	for (uint8_t i = 0; i < SATELLITE_GROUND_POINTS; i++) {
+		uint32_t alt;
+		if (satellite_orbit_subpoint(&t->orbit, start + (int64_t)i * SATELLITE_GROUND_STEP_S, &g->lat[n],
+					     &g->lon[n], &alt))
+			n++;
+	}
+	g->count = n;
+	g->now = (uint8_t)(SATELLITE_GROUND_POINTS / 2u);
+	g->valid = n == SATELLITE_GROUND_POINTS &&
+		   satellite_orbit_subpoint(&t->orbit, t->last_utc_s, &g->sat_lat, &g->sat_lon, &g->alt_m);
+	g->obs_lat_e7 = t->pass_search.latitude_e7;
+	g->obs_lon_e7 = t->pass_search.longitude_e7;
+}
+
+void satellite_service_ground_view(const satellite_service_t *service, satellite_ground_view_t *ground)
+{
+	if (ground == NULL)
+		return;
+	memset(ground, 0, sizeof(*ground));
+	if (service == NULL || !service->tracking_requested || !service->tracking.enabled)
+		return;
+	*ground = service->ground;
+}
+
 bool satellite_service_tick(satellite_service_t *service, uint32_t now_ms,
 			    const satellite_service_channel_t *channel, satellite_service_update_t *update)
 {
@@ -415,6 +454,7 @@ bool satellite_service_tick(satellite_service_t *service, uint32_t now_ms,
 	satellite_tracking_status_t status = service->tracking.enabled ?
 		satellite_tracking_tick(&service->tracking, now_ms, 10u) : SATELLITE_TRACKING_UNAVAILABLE;
 	satellite_update(service, status, 0u, update);
+	satellite_ground_update(service);
 	unlock();
 	return true;
 }

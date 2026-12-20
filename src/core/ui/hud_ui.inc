@@ -1220,6 +1220,7 @@ static struct {
 	uint8_t mode;		// what was asked of the radio: HST_*
 	uint8_t index;		// the satellite followed
 	bool scanned;
+	bool sky;		// Sat Track shows the sky plot instead of the globe (the arrows switch)
 } hst;
 
 static bool hud_sat_profile(uint8_t index, satellite_record_brief_t *rec, satellite_frequency_profile_t *pf)
@@ -1473,11 +1474,149 @@ static bool hud_sattrack_key(const input_event_t *ev)
 		}
 		return true;
 	}
+	case ACT_NAV_UP:
+	case ACT_NAV_DOWN:
+		hst.sky = !hst.sky;	// the globe, or the sky from here
+		return true;
 	case ACT_BACK:
 		hud_sattrack_stop();
 		return false;	// and the screen closes
 	default:
 		return false;
+	}
+}
+
+// The globe: the earth seen from above the observer (or the satellite, before a position), the satellite's ground
+// track (the part behind it dim, the part ahead green), its footprint (where it can be heard: amber), and the observer
+static void hud_line(int x0, int y0, int x1, int y1, int t, color_t col)
+{
+	int dx = x1 - x0, dy = y1 - y0, adx = dx < 0 ? -dx : dx, ady = dy < 0 ? -dy : dy, n = adx > ady ? adx : ady;
+	for (int k = 0; k <= n; k++)
+		gfx_fill(x0 + (n ? dx * k / n : 0), y0 + (n ? dy * k / n : 0), t, t, col);
+}
+
+typedef struct {
+	int c[3], e[3], n[3];	// the view's centre and its east and north, x255
+	int cx, cy, r;
+} hud_globe_t;
+
+static void hud_vec(int lat_deg, int lon_deg, int v[3])
+{
+	int cl = hu_cos(lat_deg);
+	v[0] = cl * hu_cos(lon_deg) / 255;
+	v[1] = cl * hu_sin(lon_deg) / 255;
+	v[2] = hu_sin(lat_deg);
+}
+
+static void hud_basis(int lat_deg, int lon_deg, int c[3], int e[3], int n[3])
+{
+	hud_vec(lat_deg, lon_deg, c);
+	e[0] = -hu_sin(lon_deg);
+	e[1] = hu_cos(lon_deg);
+	e[2] = 0;
+	n[0] = -hu_sin(lat_deg) * hu_cos(lon_deg) / 255;
+	n[1] = -hu_sin(lat_deg) * hu_sin(lon_deg) / 255;
+	n[2] = hu_cos(lat_deg);
+}
+
+// A unit vector (x255) on the screen; false on the far side
+static bool hud_project(const hud_globe_t *g, const int p[3], int *x, int *y)
+{
+	int z = (p[0] * g->c[0] + p[1] * g->c[1] + p[2] * g->c[2]) / 255;
+	int px = (p[0] * g->e[0] + p[1] * g->e[1] + p[2] * g->e[2]) / 255;
+	int py = (p[0] * g->n[0] + p[1] * g->n[1] + p[2] * g->n[2]) / 255;
+	*x = g->cx + px * g->r / 255;
+	*y = g->cy - py * g->r / 255;
+	return z >= 0;
+}
+
+static bool hud_project_ll(const hud_globe_t *g, int lat_deg, int lon_deg, int *x, int *y)
+{
+	int p[3];
+	hud_vec(lat_deg, lon_deg, p);
+	return hud_project(g, p, x, y);
+}
+
+// A line of latitude or longitude, in 5 degree steps, drawn where it faces the viewer
+static void hud_graticule(const hud_globe_t *g, bool meridian, int at, color_t col)
+{
+	int px = 0, py = 0;
+	bool was = false;
+	for (int k = meridian ? -90 : -180; k <= (meridian ? 90 : 180); k += 5) {
+		int x, y;
+		bool vis = meridian ? hud_project_ll(g, k, at, &x, &y) : hud_project_ll(g, at, k, &x, &y);
+		if (vis && was)
+			hud_line(px, py, x, y, 1, col);
+		px = x;
+		py = y;
+		was = vis;
+	}
+}
+
+static void hud_globe(int cx, int cy, int r, const satellite_ground_view_t *gv)
+{
+	hud_globe_t g = { .cx = cx, .cy = cy, .r = r };
+	bool me = gv->obs_lat_e7 != 0 || gv->obs_lon_e7 != 0;
+	int clat = me ? gv->obs_lat_e7 / 10000000 : gv->sat_lat / 10;
+	int clon = me ? gv->obs_lon_e7 / 10000000 : gv->sat_lon / 10;
+	hud_basis(clat, clon, g.c, g.e, g.n);
+	// the disc, a halo round it
+	for (int y = -r; y <= r; y++) {
+		int hw = 0;
+		while ((hw + 1) * (hw + 1) + y * y <= r * r)
+			hw++;
+		gfx_fill(cx - hw, cy + y, 2 * hw + 1, 1, hc.band);
+	}
+	for (int lon = -180; lon < 180; lon += 30)
+		hud_graticule(&g, true, lon, hc.wall);
+	for (int lat = -60; lat <= 60; lat += 30)
+		hud_graticule(&g, false, lat, lat ? hc.wall : hc.dim);
+	hud_circle(cx, cy, r, hc.prim);
+	if (!gv->valid)
+		return;
+	// the footprint: the circle round the point under the satellite at the angle it sees the horizon,
+	// sqrt(2h/R) radians near enough for low orbits
+	uint32_t lam_mrad = 0;
+	{
+		uint32_t v = (uint32_t)((uint64_t)gv->alt_m * 2000000u / 6371000u), s = 0;
+		while ((s + 1) * (s + 1) <= v)
+			s++;
+		lam_mrad = s;
+	}
+	int lam = (int)(lam_mrad * 180u / 3142u);
+	int sc[3], se[3], sn[3];
+	hud_basis(gv->sat_lat / 10, gv->sat_lon / 10, sc, se, sn);
+	int cl = hu_cos(lam), sl = hu_sin(lam);
+	for (int th = 0; th < 360; th += 6) {
+		int ct = hu_cos(th), st = hu_sin(th), p[3], x, y;
+		for (int i = 0; i < 3; i++)
+			p[i] = (sc[i] * cl + (se[i] * ct + sn[i] * st) / 255 * sl) / 255;
+		if (hud_project(&g, p, &x, &y))
+			gfx_fill(x, y, 2, 2, hc.amber);
+	}
+	// the ground track: behind the satellite dim, ahead green
+	int px = 0, py = 0;
+	bool was = false;
+	for (uint8_t i = 0; i < gv->count; i++) {
+		int x, y;
+		bool vis = hud_project_ll(&g, gv->lat[i] / 10, gv->lon[i] / 10, &x, &y);
+		int dl = gv->lon[i] - (i ? gv->lon[i - 1] : gv->lon[i]);
+		if (vis && was && dl > -1800 && dl < 1800)	// not across the date line's jump
+			hud_line(px, py, x, y, 2, i <= gv->now ? hc.dim : hc.rx);
+		px = x;
+		py = y;
+		was = vis;
+	}
+	// the observer, and the satellite now
+	int x, y;
+	if (me && hud_project_ll(&g, gv->obs_lat_e7 / 10000000, gv->obs_lon_e7 / 10000000, &x, &y)) {
+		gfx_fill(x - 4, y, 9, 1, hc.white);
+		gfx_fill(x, y - 4, 1, 9, hc.white);
+		hud_circle(x, y, 3, hc.white);
+	}
+	if (hud_project_ll(&g, gv->sat_lat / 10, gv->sat_lon / 10, &x, &y)) {
+		hud_circle(x, y, 5, hc.amber);
+		gfx_fill(x - 2, y - 2, 5, 5, hc.white);
 	}
 }
 
@@ -1584,10 +1723,24 @@ static void hud_sattrack_draw(void)
 	// the sky plot
 	int ph = 124;
 	hu_panel(x0, y, bw, ph, 9, HU_TL | HU_BR, hc.panel, hc.dim, 1);
-	gfx_fill(x0 + 8, y + 6, bw - 19, ph - 14, hc.deep);
-	hud_sky(x0 + bw / 2 - 1, y + ph / 2, ph / 2 - 20, &path, up, sv.elevation_tenths);
+	if (hst.sky) {
+		gfx_fill(x0 + 8, y + 6, bw - 19, ph - 14, hc.deep);
+		hud_sky(x0 + bw / 2 - 1, y + ph / 2, ph / 2 - 20, &path, up, sv.elevation_tenths);
+	} else {
+		satellite_ground_view_t gv;
+		memset(&gv, 0, sizeof gv);
+		radio_get_satellite_ground(&gv);
+		hud_globe(x0 + bw / 2 - 1, y + ph / 2, ph / 2 - 10, &gv);
+		if (gv.valid) {	// the satellite's height
+			sb_init(&b, t1, sizeof t1);
+			sb_u32(&b, gv.alt_m / 1000u, 1);
+			sb_str(&b, " KM");
+			hud_text(11, x0 + bw - 14, y + 14, t1, hc.dim, HR, 60);
+		}
+	}
+	hud_text(11, x0 + 14, y + 14, hst.sky ? "SKY" : "GLOBE", hc.prim, HL, 64);
 	if (!sv.valid)
-		hud_text(11, x0 + 14, y + ph - 18, rec.name[0] ? "WORKING OUT THE PASS" : "", hc.dim, HL, bw - 30);
+		hud_text(11, x0 + bw - 14, y + ph - 14, rec.name[0] ? "WORKING..." : "", hc.dim, HR, 90);
 	y += ph + 3;
 
 	// the radio: uplink with its tone, downlink, the Doppler, and what the radio is doing now

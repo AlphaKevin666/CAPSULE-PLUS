@@ -459,7 +459,7 @@ index be9be58..f0c5ed4 100644
  typedef struct {
  	bool fix;		// a position under a minute old
 diff --git a/core/radio/radio.h b/core/radio/radio.h
-index 8f573ea..7e94e0e 100644
+index 8f573ea..481293f 100644
 --- a/core/radio/radio.h
 +++ b/core/radio/radio.h
 @@ -1,5 +1,6 @@
@@ -532,7 +532,7 @@ index 8f573ea..7e94e0e 100644
  	bool tone_ok;		// the RX tone or code is heard (debounced; true when the channel has no RX tone)
  	int16_t rssi_dbm;
  	uint8_t noise;
-@@ -485,6 +528,18 @@ typedef struct {
+@@ -485,6 +528,19 @@ typedef struct {
  void radio_core_start(void);
  // A consistent copy of the current state
  void radio_get_view(radio_view_t *v);
@@ -540,6 +540,7 @@ index 8f573ea..7e94e0e 100644
 +void radio_get_channel_profile(channel_t *ch);
 +#if CONFIG_SATELLITE_TLE
 +bool radio_get_satellite_path(satellite_path_view_t *path);
++bool radio_get_satellite_ground(satellite_ground_view_t *ground);	// Capsule+
 +bool radio_get_satellite_view(radio_satellite_view_t *view);
 +void radio_req_satellite_scan(bool enabled);
 +void radio_get_satellite_scan(uint8_t *status, uint8_t *completed, uint8_t *total, uint8_t *passes);
@@ -551,7 +552,7 @@ index 8f573ea..7e94e0e 100644
  // Just the view's state, for a caller short of stack (the view is some 0.7 KB)
  radio_state_t radio_get_state(void);
  // Just the view's zone index and position and the zone's size (0 while none is loaded), likewise. False while the
-@@ -512,6 +567,12 @@ void radio_req_vfo_tx(uint32_t hz);		// the VFO's TX frequency (split), 0 = simp
+@@ -512,6 +568,12 @@ void radio_req_vfo_tx(uint32_t hz);		// the VFO's TX frequency (split), 0 = simp
  // Copy to VFO: what is in effect on the channel now (temporary changes too) becomes the VFO's own settings and the VFO
  // opens; the channel is unchanged (docs/spec/dmr-voice.md 2.2). Nothing changes when radio_vfo_copy_check refuses
  void radio_req_vfo_copy(void);
@@ -564,7 +565,7 @@ index 8f573ea..7e94e0e 100644
  typedef enum {
  	VFO_COPY_OK,
  	VFO_COPY_NO_VFO,	// the build has no VFO
-@@ -597,6 +658,9 @@ void radio_req_dmr_privacy(uint8_t type, uint16_t key);
+@@ -597,6 +659,9 @@ void radio_req_dmr_privacy(uint8_t type, uint16_t key);
  typedef enum { RSCAN_STOP, RSCAN_ZONE, RSCAN_VFO, RSCAN_DUAL, RSCAN_CANCEL, RSCAN_NUISANCE, RSCAN_TOGGLE } radio_scan_cmd_t;
  void radio_req_scan(uint8_t cmd);		// radio_scan_cmd_t; TOGGLE: stop if scanning, else zone (or VFO in the VFO)
  void radio_req_scan_vfo(uint32_t lo_hz, uint32_t hi_hz);
@@ -1111,7 +1112,7 @@ index 195b100..72bec1a 100644
  // The view as the screens and the debug link get it: during a roaming survey visit (a few hundred ms on another
  // site, docs/spec/dmr-roaming.md 4.9) it still shows the site the radio returns to. radio_task.c applies it when it
 diff --git a/core/radio/radio_task.c b/core/radio/radio_task.c
-index 3c20e90..56eb9da 100644
+index 3c20e90..05b8459 100644
 --- a/core/radio/radio_task.c
 +++ b/core/radio/radio_task.c
 @@ -1,5 +1,6 @@
@@ -1336,7 +1337,7 @@ index 3c20e90..56eb9da 100644
  #if CONFIG_ZONE_WRITE
  	// A zone add or delete a power cut interrupted: the saved zone indexes match the zones before the radio core reads
  	// them. Here, not in radio_sm_init: its frame isn't live under the settings save down to the flash driver
-@@ -310,6 +445,134 @@ void radio_get_view(radio_view_t *v)
+@@ -310,6 +445,148 @@ void radio_get_view(radio_view_t *v)
  	xSemaphoreGive(view_lock);
  }
  
@@ -1374,6 +1375,20 @@ index 3c20e90..56eb9da 100644
 +	satellite_service_path_view(satellite_service, path);
 +	xSemaphoreGive(satellite_lock);
 +	return true;
++}
++
++bool radio_get_satellite_ground(satellite_ground_view_t *ground)
++{
++	if (ground == NULL)
++		return false;
++	if (satellite_lock == NULL) {
++		memset(ground, 0, sizeof(*ground));
++		return false;
++	}
++	xSemaphoreTake(satellite_lock, portMAX_DELAY);
++	satellite_service_ground_view(satellite_service, ground);
++	xSemaphoreGive(satellite_lock);
++	return ground->valid;
 +}
 +
 +bool radio_get_satellite_view(radio_satellite_view_t *view)
@@ -1471,7 +1486,7 @@ index 3c20e90..56eb9da 100644
  #if CONFIG_DMR_TRUNK
  void radio_with_t3_view(void (*fn)(const radio_t3_view_t *x, void *ctx), void *ctx)
  {
-@@ -378,6 +641,20 @@ void radio_req_zone(uint16_t index) { post(RREQ_ZONE, index, 0); }
+@@ -378,6 +655,20 @@ void radio_req_zone(uint16_t index) { post(RREQ_ZONE, index, 0); }
  void radio_req_vfo(bool on) { post(RREQ_VFO, on, 0); }
  void radio_req_vfo_step(int8_t dir) { post(RREQ_VFO_STEP, dir, 0); }
  void radio_req_vfo_copy(void) { post(RREQ_VFO_COPY, 0, 0); }
@@ -1492,7 +1507,7 @@ index 3c20e90..56eb9da 100644
  
  radio_vfo_copy_t radio_req_vfo_copy_checked(void)
  {
-@@ -509,6 +786,13 @@ static const debuglink_air_core_t bench_core = { bench_enter, bench_leave, bench
+@@ -509,6 +800,13 @@ static const debuglink_air_core_t bench_core = { bench_enter, bench_leave, bench
  
  void radio_req_scan(uint8_t cmd) { post(RREQ_SCAN, cmd, 0); }
  void radio_req_scan_vfo(uint32_t lo_hz, uint32_t hi_hz) { post_pair(RREQ_SCAN_VFO, (int32_t)lo_hz, hi_hz, 0); }
@@ -1837,7 +1852,7 @@ index ad6467c..d6b5181 100644
  	uint32_t end = 0;
  	for (unsigned i = 0; i < sizeof(ends) / sizeof(ends[0]); i++) {
 diff --git a/tests/host/sim/ui_sim.c b/tests/host/sim/ui_sim.c
-index e8783fb..2f41415 100644
+index e8783fb..e8a406c 100644
 --- a/tests/host/sim/ui_sim.c
 +++ b/tests/host/sim/ui_sim.c
 @@ -1,5 +1,6 @@
@@ -1847,7 +1862,7 @@ index e8783fb..2f41415 100644
  // The UI host simulator (ui_sim.h). Everything core/ui needs from the firmware is simulated here: the board
  // descriptor, hal_millis, the radio core (radio_get_view / radio_req_*), the codeplug, the host link and the
  // services other packages own (ui_svc.h; the settings store is the weak one from ui_svc_stub.c).
-@@ -1445,6 +1446,156 @@ void radio_req_vfo_set(uint32_t hz)
+@@ -1445,6 +1446,176 @@ void radio_req_vfo_set(uint32_t hz)
  	view.ch.tx_hz = vfo_tx_hz;
  	changed();
  }
@@ -1943,6 +1958,26 @@ index e8783fb..2f41415 100644
 +	v->elevation_tenths = 345;
 +	return true;
 +}
++// a made-up ISS-like ground track (51.6 degrees, 93 minutes), the satellite just south-west of the observer
++bool radio_get_satellite_ground(satellite_ground_view_t *g)
++{
++	memset(g, 0, sizeof *g);
++	if (sim_sat_mode == 0u)
++		return false;
++	g->count = SATELLITE_GROUND_POINTS;
++	g->now = SATELLITE_GROUND_POINTS / 2u;
++	static const int16_t la[] = { -268, -349, -419, -475, -508, -514, -491, -443, -378, -301, -217, -129, -38, 52, 142, 230, 313, 389, 452, 496, 515, 505, 467, 409, 337, 256, 169, 79, -11, -102, -191 };
++	static const int16_t lo[] = { 1229, 1320, 1431, 1569, 1732, -1688, -1516, -1368, -1247, -1149, -1067, -994, -928, -863, -796, -722, -638, -536, -412, -259, -85, 91, 251, 384, 492, 581, 657, 726, 791, 857, 927 };
++	memcpy(g->lat, la, sizeof la);
++	memcpy(g->lon, lo, sizeof lo);
++	g->sat_lat = g->lat[g->now];
++	g->sat_lon = g->lon[g->now];
++	g->alt_m = 418000u;
++	g->obs_lat_e7 = 424000000;
++	g->obs_lon_e7 = -710600000;
++	g->valid = true;
++	return true;
++}
 +bool ui_svc_satellite_path(satellite_path_view_t *path)
 +{
 +	static const uint16_t az[] = { 205, 215, 228, 245, 268, 295, 322, 345, 2, 18, 30, 40 };
@@ -2004,7 +2039,7 @@ index e8783fb..2f41415 100644
  void radio_req_vfo_tx(uint32_t hz)
  {
  	if (!view.vfo || sim_tx_band(hz ? hz : vfo_rx_hz) < 0)
-@@ -2305,6 +2456,11 @@ static void step(void)
+@@ -2305,6 +2476,11 @@ static void step(void)
  		strcpy(ev.name, contact_name(check_id, false));
  		ui_notify(&ev);
  	}

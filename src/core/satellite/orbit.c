@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 The RadioFoundry Authors
+// Copyright (c) 2026 Capsule+ (W5ADH) (changes)
 // Integer fixed-point Kepler propagation from TLE mean elements and topocentric observation.
 #include <limits.h>
 #include <string.h>
@@ -655,6 +656,28 @@ static uint32_t greenwich_sidereal_phase(int64_t utc_s)
 	phase += (uint32_t)(((int64_t)delta_s * SAT_SIDEREAL_RATE_PHASE_S_Q16) >> 16);
 	phase += (uint32_t)(((int64_t)centuries_sq_q16 * SAT_GST_T2_PHASE) >> 16);
 	return phase;
+}
+
+bool satellite_orbit_subpoint(satellite_orbit_t *orbit, int64_t utc_s, int16_t *lat_tenths, int16_t *lon_tenths,
+			     uint32_t *alt_m)
+{
+	satellite_orbit_state_t state;
+	if (lat_tenths == NULL || lon_tenths == NULL || alt_m == NULL || !satellite_orbit_at(orbit, utc_s, &state))
+		return false;
+	int32_t sine_theta, cosine_theta;
+	phase_sincos(greenwich_sidereal_phase(utc_s), &sine_theta, &cosine_theta);
+	int32_t x_m = value_mul_q30(state.position_m[0], cosine_theta) + value_mul_q30(state.position_m[1], sine_theta);
+	int32_t y_m = -value_mul_q30(state.position_m[0], sine_theta) + value_mul_q30(state.position_m[1], cosine_theta);
+	int32_t z_m = state.position_m[2];
+	uint64_t rho = integer_sqrt((uint64_t)((int64_t)x_m * x_m) + (uint64_t)((int64_t)y_m * y_m));
+	uint64_t r = integer_sqrt((uint64_t)((int64_t)x_m * x_m) + (uint64_t)((int64_t)y_m * y_m) +
+				  (uint64_t)((int64_t)z_m * z_m));
+	if (r <= SAT_WGS84_RADIUS_M || rho > INT32_MAX)
+		return false;
+	*lon_tenths = signed_phase_to_tenths(phase_atan2(y_m, x_m));
+	*lat_tenths = signed_phase_to_tenths(phase_atan2(z_m, (int32_t)rho));
+	*alt_m = (uint32_t)(r - SAT_WGS84_RADIUS_M);
+	return true;
 }
 
 bool satellite_orbit_observe(satellite_orbit_t *orbit, int64_t utc_s, int32_t latitude_e7,

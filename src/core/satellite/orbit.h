@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 The RadioFoundry Authors
+// Copyright (c) 2026 Capsule+ (W5ADH) (changes)
 // Lightweight Keplerian TLE propagation and observer-relative satellite state.
 #ifndef SATELLITE_ORBIT_H
 #define SATELLITE_ORBIT_H
@@ -42,6 +43,9 @@ bool satellite_tle_epoch(const char line1[SATELLITE_TLE_LINE_LENGTH + 1u], int64
 			 uint16_t *fraction_q16);
 bool satellite_orbit_is_fresh(const satellite_orbit_t *orbit, int64_t utc_s);
 bool satellite_orbit_at(satellite_orbit_t *orbit, int64_t utc_s, satellite_orbit_state_t *state);
+// Capsule+: the point on the earth under the satellite (tenths of a degree, a sphere) and its height above it
+bool satellite_orbit_subpoint(satellite_orbit_t *orbit, int64_t utc_s, int16_t *lat_tenths, int16_t *lon_tenths,
+			     uint32_t *alt_m);
 bool satellite_orbit_observe(satellite_orbit_t *orbit, int64_t utc_s, int32_t latitude_e7, int32_t longitude_e7,
 			    int32_t altitude_m, satellite_observation_t *observation);
 
