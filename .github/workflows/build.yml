@@ -73,6 +73,24 @@ jobs:
         with:
           name: capsule-plus-dm32
           path: dist
+      # the radio's startup and programming screens at this release's number, for the flasher's radio pictures
+      - uses: actions/checkout@v4
+        with:
+          path: src
+      - name: Startup screen pictures
+        env:
+          VERSION: ${{ github.event.inputs.version }}
+        run: |
+          set -eu
+          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends zlib1g-dev >/dev/null
+          cd src
+          python3 tools/build.py --prepare-only --version "$VERSION"
+          cd build/rf/tests/host
+          make uiSim UI_LANG_FLAG=-DCONFIG_SATELLITE_TLE=1 >/dev/null
+          SIM_NO_BOOT_TEXT=1 SIM_BOARD_NAME="BAOFENG DM-32UV" ./uiSim --geom 240x320 --map K --script splash \
+            --out "$GITHUB_WORKSPACE/dist/capsule-plus-screen-boot.png"
+          SIM_BOARD_NAME="BAOFENG DM-32UV" ./uiSim --geom 240x320 --map K --script splash:loader \
+            --out "$GITHUB_WORKSPACE/dist/capsule-plus-screen-programming.png"
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
