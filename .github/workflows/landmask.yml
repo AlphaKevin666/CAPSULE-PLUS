@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Capsule+ (W5ADH)
+# Makes the globe's land mask (src/core/ui/land_mask.inc) from Natural Earth's 1:110m land polygons (public domain).
+# Run by hand when the mask should be made again; it commits the file when it changed
+name: Land mask
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  make:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Make the mask
+        run: |
+          set -eu
+          curl -fsSL --max-time 120 -o /tmp/land.geojson \
+            https://raw.githubusercontent.com/nvkelso/natural-earth-vector/v5.1.2/geojson/ne_110m_land.geojson
+          python3 tools/landmask.py /tmp/land.geojson > src/core/ui/land_mask.inc
+          head -6 src/core/ui/land_mask.inc
+      - name: Commit when it changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
+          git add src/core/ui/land_mask.inc
+          git diff --cached --quiet || { git commit -m "Land mask from Natural Earth 1:110m" && git push; }
