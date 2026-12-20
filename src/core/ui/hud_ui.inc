@@ -2820,30 +2820,52 @@ static bool hud_splash(const char *board_name, const char *line1, const char *li
 {
 	if (!hud_active())
 		return false;
-	int w = gfx_width(), h = gfx_height(), cx = w / 2, cy = h / 2 - 30;
+	int w = gfx_width(), h = gfx_height(), cx = w / 2, cy = 98;
 	gfx_clear(hc.bg);
-	// a ring of ticks round the name, the HUD's mark
-	for (int deg = 0; deg < 360; deg += 2)
-		gfx_pixel(cx + hu_cos(deg) * 70 / 255, cy + hu_sin(deg) * 70 / 255, hc.line);
-	for (int deg = 0; deg < 360; deg += 15) {
-		int cs = hu_cos(deg), sn = hu_sin(deg), k0 = deg % 90 ? 73 : 72, k1 = deg % 90 ? 76 : 80;
-		for (int k = k0; k <= k1; k++)
+	// the boot line along the top, a ruler under it
+	hu_panel(HUD_PAD, 4, w - 2 * HUD_PAD, 22, 7, HU_TL | HU_BR, hc.panel, hc.prim, 1);
+	hu_chev(HUD_PAD + 7, 14, 9, hc.prim);
+	hud_text(11, HUD_PAD + 20, 15, "SYSTEM BOOT", hc.white, HL, 120);
+	hud_text(11, w - HUD_PAD - 12, 15, "ONLINE", hc.rx, HR, 70);
+	// the emblem: the signal ring (amber segments climbing round), a tick ring outside it, a deep disc inside
+	for (int y = -38; y <= 38; y++) {
+		int hw = 0;
+		while ((hw + 1) * (hw + 1) + y * y <= 38 * 38)
+			hw++;
+		gfx_fill(cx - hw, cy + y, 2 * hw + 1, 1, hc.deep);
+	}
+	hu_ring(cx, cy, 49, 6, 20, 14, hc.amber, false);
+	for (int deg = 0; deg < 360; deg += 6) {
+		int cs = hu_cos(deg), sn = hu_sin(deg), k1 = deg % 30 ? 60 : 64;
+		for (int k = 57; k <= k1; k++)
 			gfx_pixel(cx + cs * k / 255, cy + sn * k / 255, deg % 90 ? hc.dim : hc.prim);
 	}
-	hu_corner(cx - 96, cy - 74, 1, 1, 18, hc.prim);
-	hu_corner(cx + 95, cy - 74, -1, 1, 18, hc.prim);
-	hu_corner(cx - 96, cy + 73, 1, -1, 18, hc.prim);
-	hu_corner(cx + 95, cy + 73, -1, -1, 18, hc.prim);
-	hud_text(24, cx, cy - 6, "CAPSULE+", hc.prim, HC, w - 40);
-	hud_text(11, cx, cy + 20, strcmp(CAPSULE_PLUS_VERSION, "dev") ? "V" CAPSULE_PLUS_VERSION : "TEST BUILD", hc.dim, HC, w - 40);
+	hud_circle(cx, cy, 38, hc.prim);
+	hud_circle(cx, cy, 25, hc.line);
+	hud_text(24, cx, cy - 1, "C+", hc.bright, HC, 64);
+	hu_corner(cx - 84, cy - 66, 1, 1, 14, hc.prim);
+	hu_corner(cx + 83, cy - 66, -1, 1, 14, hc.prim);
+	hu_corner(cx - 84, cy + 65, 1, -1, 14, hc.prim);
+	hu_corner(cx + 83, cy + 65, -1, -1, 14, hc.prim);
+	// the name with a shadow under it, and the build
+	int ny = cy + 86;
+	hud_text(24, cx + 2, ny + 2, "CAPSULE+", hc.line, HC, w - 30);
+	hud_text(24, cx, ny, "CAPSULE+", hc.prim, HC, w - 30);
+	int by = ny + 18, bw = 128;
+	hu_panel(cx - bw / 2, by, bw, 24, 7, HU_TL | HU_BR, hc.panel, hc.amber, 1);
+	hud_text(11, cx, by + 11, strcmp(CAPSULE_PLUS_VERSION, "dev") ? "BUILD V" CAPSULE_PLUS_VERSION : "TEST BUILD", hc.amber, HC, bw - 14);
 	// the owner's lines (the CPS boot text)
-	int y = cy + 104;
+	int y = by + 42;
 	if (line1 != NULL && line1[0]) {
 		hud_text(18, cx, y, line1, hc.white, HC, w - 12);
-		y += 26;
+		y += 20;
 	}
 	if (line2 != NULL && line2[0])
-		hud_text(14, cx, y, line2, hc.white, HC, w - 12);
-	hud_text(11, cx, h - 14, board_name, hc.dim, HC, w - 12);
+		hud_text(11, cx, y, line2, hc.dim, HC, w - 12);
+	// the loading bar and the radio
+	int lx = 24, lw = w - 48, ly = h - 30, seg = lw / 16;
+	for (int k = 0; k < 16; k++)
+		gfx_fill(lx + k * seg, ly, seg - 2, 5, k < 12 ? hc.prim : hc.line);
+	hud_text(11, cx, h - 12, board_name, hc.dim, HC, w - 12);
 	return true;
 }

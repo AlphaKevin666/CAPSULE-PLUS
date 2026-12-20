@@ -15,27 +15,7 @@ on:
       version:
         description: "Version shown on the radio, e.g. 0.1 (default: dev, a test build)"
         required: false
-      # The TYT radios (MD-380, MD-UV380): built to see that the base and Capsule+'s changes build for them and fit; not
-  # published yet (their small-screen Capsule+ interface comes first)
-  tyt:
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        board: [md380, mduv380]
-    steps:
-      - uses: actions/checkout@v4
-      - name: Build
-        env:
-          VERSION: ${{ github.event.inputs.version || 'dev' }}
-        run: python3 tools/build.py --board ${{ matrix.board }} --version "$VERSION" --jobs 4 --out dist-${{ matrix.board }}
-      - uses: actions/upload-artifact@v4
-        with:
-          name: capsule-plus-${{ matrix.board }}
-          path: dist-${{ matrix.board }}/
-          if-no-files-found: error
-
-  release:
+      release:
         description: "Publish a release (CapsulePlus_v<version>) for the flasher"
         type: boolean
         default: false
@@ -62,6 +42,26 @@ jobs:
         with:
           name: capsule-plus-dm32
           path: dist/
+          if-no-files-found: error
+
+  # The TYT radios (MD-380, MD-UV380): built to see that the base and Capsule+'s changes build for them and fit; not
+  # published yet (their small-screen Capsule+ interface comes first)
+  tyt:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        board: [md380, mduv380]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        env:
+          VERSION: ${{ github.event.inputs.version || 'dev' }}
+        run: python3 tools/build.py --board ${{ matrix.board }} --version "$VERSION" --jobs 4 --out dist-${{ matrix.board }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: capsule-plus-${{ matrix.board }}
+          path: dist-${{ matrix.board }}/
           if-no-files-found: error
 
   release:
