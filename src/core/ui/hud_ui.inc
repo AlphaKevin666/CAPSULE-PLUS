@@ -1486,6 +1486,8 @@ static bool hud_sattrack_key(const input_event_t *ev)
 	}
 }
 
+#include "land_mask.inc"
+
 // The globe: the earth seen from above the observer (or the satellite, before a position), the satellite's ground
 // track (the part behind it dim, the part ahead green), its footprint (where it can be heard: amber), and the observer
 static void hud_line(int x0, int y0, int x1, int y1, int t, color_t col)
@@ -1567,10 +1569,26 @@ static void hud_globe(int cx, int cy, int r, const satellite_ground_view_t *gv)
 			hw++;
 		gfx_fill(cx - hw, cy + y, 2 * hw + 1, 1, hc.band);
 	}
+	// the land, a block for each land cell of the mask that faces the viewer
+	int bs = r * HUD_LAND_STEP * 314 / 18000 + 1;
+	for (int row = 0; row < HUD_LAND_ROWS; row++) {
+		int lat = 90 - HUD_LAND_STEP / 2 - row * HUD_LAND_STEP, cl = hu_cos(lat), sl = hu_sin(lat);
+		for (int col = 0; col < HUD_LAND_COLS; col++) {
+			int k = row * HUD_LAND_COLS + col;
+			if (!(hud_land[k >> 3] & (1u << (k & 7))))
+				continue;
+			int lon = -180 + HUD_LAND_STEP / 2 + col * HUD_LAND_STEP, p[3], x, y;
+			p[0] = cl * hu_cos(lon) / 255;
+			p[1] = cl * hu_sin(lon) / 255;
+			p[2] = sl;
+			if (hud_project(&g, p, &x, &y))
+				gfx_fill(x - bs / 2, y - bs / 2, bs, bs, hc.wall);
+		}
+	}
 	for (int lon = -180; lon < 180; lon += 30)
-		hud_graticule(&g, true, lon, hc.wall);
+		hud_graticule(&g, true, lon, hc.line);
 	for (int lat = -60; lat <= 60; lat += 30)
-		hud_graticule(&g, false, lat, lat ? hc.wall : hc.dim);
+		hud_graticule(&g, false, lat, lat ? hc.line : hc.dim);
 	hud_circle(cx, cy, r, hc.prim);
 	if (!gv->valid)
 		return;
