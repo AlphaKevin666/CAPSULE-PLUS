@@ -908,6 +908,233 @@ static void hud_circle(int cx, int cy, int r, color_t col)
 		gfx_pixel(cx + hu_cos(deg) * r / 255, cy + hu_sin(deg) * r / 255, col);
 }
 
+// ---- the band scope -------------------------------------------------------------------------------------------------
+
+// The receiver swept across a span around a frequency (radio_req_scope), the level at each step drawn as a bar with
+// the strongest marked, and the last passes below it as a waterfall. OK tunes the VFO to the peak, the arrows move
+// the span a quarter at a time, 1 and 3 make it narrower and wider, BACK stops the sweep and gives the channel back
+#define HUD_SCOPE_FALL	16
+static const uint32_t hud_spans[] = { 240000u, 600000u, 1200000u, 2400000u, 4800000u };
+
+static struct {
+	uint32_t center;
+	uint8_t span;		// hud_spans[]
+	uint16_t sweep;		// the last pass copied into the waterfall
+	uint8_t rows;
+	bool stop_sent;
+	int8_t fall[HUD_SCOPE_FALL][RADIO_SCOPE_BINS];
+} hsc = { .span = 2 };
+
+static void hud_scope_go(void)
+{
+	uint32_t step = hud_spans[hsc.span] / RADIO_SCOPE_BINS;
+	radio_req_scope(hsc.center - step * (RADIO_SCOPE_BINS / 2), step, RADIO_SCOPE_BINS, 0);
+	hsc.rows = 0;
+	hsc.stop_sent = false;
+}
+
+static void hud_scope_enter(void)
+{
+	const radio_view_t *v = ui_view();
+	hsc.center = v->ch.rx_hz;
+	hud_scope_go();
+}
+
+static int hud_scope_peak(const radio_scope_view_t *sc)
+{
+	int pk = -1;
+	for (int i = 0; i < sc->n; i++)
+		if (sc->dbm[i] > -128 && (pk < 0 || sc->dbm[i] > sc->dbm[pk]))
+			pk = i;
+	return pk;
+}
+
+static void hud_mhz(char *out, size_t n, uint32_t hz, bool unit)
+{
+	sbuf_t b;
+	sb_init(&b, out, n);
+	sb_u32(&b, hz / 1000000u, 1);
+	sb_chr(&b, '.');
+	if (unit || hz % 1000u)
+		sb_u32(&b, hz % 1000000u / 100u, 4);
+	else
+		sb_u32(&b, hz % 1000000u / 1000u, 3);
+	if (unit)
+		sb_str(&b, " MHZ");
+}
+
+static bool hud_scope_key(const input_event_t *ev)
+{
+	if (ev->gesture != GESTURE_PRESS && ev->gesture != GESTURE_REPEAT)
+		return false;
+	const radio_scope_view_t *sc = &ui_view()->scope;
+	switch (ev->action) {
+	case ACT_SELECT: {
+		if (!sc->on) {
+			hud_scope_go();	// stopped (PTT, a call to the channel): sweep again
+			return true;
+		}
+		int pk = hud_scope_peak(sc);
+		if (pk < 0)
+			return true;
+		uint32_t hz = sc->lo_hz + (uint32_t)pk * sc->step_hz;
+		static char msg[32];
+		radio_req_scope(0, 0, 0, hz);
+		hsc.stop_sent = true;
+		ui_go_home();
+		hp.cmd = false;	// on the radio screen, the VFO on the peak
+		str_copy(msg, sizeof msg, "VFO ");
+		hud_mhz(msg + 4, sizeof msg - 4, hz, false);
+		ui_toast(msg);
+		return true;
+	}
+	case ACT_NAV_UP:
+	case ACT_NAV_DOWN: {
+		uint32_t q = hud_spans[hsc.span] / 4;
+		hsc.center = ev->action == ACT_NAV_UP ? hsc.center + q : hsc.center - q;
+		hud_scope_go();
+		return true;
+	}
+	case ACT_DIGIT_1:
+	case ACT_DIGIT_3:
+		if (ev->action == ACT_DIGIT_1 ? hsc.span == 0 : hsc.span + 1u >= sizeof hud_spans / sizeof hud_spans[0])
+			return true;
+		hsc.span = (uint8_t)(ev->action == ACT_DIGIT_1 ? hsc.span - 1 : hsc.span + 1);
+		hud_scope_go();
+		return true;
+	case ACT_BACK:
+		radio_req_scope(0, 0, 0, 0);
+		hsc.stop_sent = true;
+		return false;	// and the screen closes as usual
+	default:
+		return false;
+	}
+}
+
+static color_t hud_fall_col(int8_t d)
+{
+	return d <= -118 ? hc.panel : d < -105 ? hc.line : d < -92 ? hc.dim : d < -80 ? hc.prim : d < -68 ? hc.bright : hc.amber;
+}
+
+static void hud_scope_draw(void)
+{
+	const radio_view_t *v = ui_view();
+	const ui_state_t *s = &ui_st;
+	const radio_scope_view_t *sc = &v->scope;
+	int w = gfx_width();
+	int x0 = HUD_PAD, bw = w - 2 * HUD_PAD, y = HUD_BODY_Y + 2;
+	static char t1[24], t2[24];
+	gfx_clear(hc.bg);
+	hud_strip(v, s);
+	hu_chev(x0 + 2, y + 8, 10, hc.amber);
+	hud_text(11, x0 + 20, y + 8, "BAND SCOPE", hc.amber, HL, bw - 110);
+	uint32_t span = hud_spans[hsc.span];
+	sbuf_t b;
+	sb_init(&b, t1, sizeof t1);
+	if (span >= 1000000u) {
+		sb_u32(&b, span / 1000000u, 1);
+		sb_chr(&b, '.');
+		sb_u32(&b, span % 1000000u / 100000u, 1);
+		sb_str(&b, " MHZ");
+	} else {
+		sb_u32(&b, span / 1000u, 1);
+		sb_str(&b, " KHZ");
+	}
+	int sw2 = hud_text(11, x0 + bw - 16, y + 8, t1, hc.white, HR, 80);
+	hud_text(11, x0 + bw - 4, y + 8, "3", hc.dim, HR, 10);
+	hud_text(11, x0 + bw - 22 - sw2, y + 8, "1", hc.dim, HR, 10);
+	hu_ruler(x0, y + 18, bw - 3);
+	y += 22;
+
+	// the waterfall takes a pass each time the sweep comes round
+	if (sc->on && sc->sweep != hsc.sweep) {
+		hsc.sweep = sc->sweep;
+		memmove(hsc.fall[1], hsc.fall[0], sizeof hsc.fall - sizeof hsc.fall[0]);
+		memcpy(hsc.fall[0], sc->dbm, sizeof hsc.fall[0]);
+		if (hsc.rows < HUD_SCOPE_FALL)
+			hsc.rows++;
+	}
+
+	// the spectrum
+	int ph = 152;
+	hu_panel(x0, y, bw, ph, 9, HU_TL | HU_BR, hc.panel, hc.dim, 1);
+	int n = sc->n ? sc->n : RADIO_SCOPE_BINS;
+	int cw = (bw - 58) / n, gw = cw * n;
+	int gx = x0 + 44, gy = y + 10, gh = 80;
+	static const int8_t marks[] = { -50, -70, -90, -110 };
+	for (unsigned i = 0; i < sizeof marks; i++) {
+		int ly = gy + (int)(-50 - marks[i]) * gh / 70;
+		for (int x = gx; x < gx + gw; x += 4)
+			gfx_fill(x, ly, 2, 1, hc.line);
+		sb_init(&b, t2, sizeof t2);
+		sb_chr(&b, '-');
+		sb_u32(&b, (uint32_t)-marks[i], 1);
+		hud_text(11, gx - 4, ly, t2, hc.dim, HR, 40);
+	}
+	int pk = hud_scope_peak(sc);
+	for (int i = 0; i < sc->n; i++) {
+		int8_t d = sc->dbm[i];
+		if (d <= -128)
+			continue;
+		int hgt = (d + 120) * gh / 70;
+		hgt = hgt < 1 ? 1 : hgt > gh ? gh : hgt;
+		gfx_fill(gx + i * cw, gy + gh - hgt, cw - 1, hgt, i == pk ? hc.amber : hc.rx);
+	}
+	gfx_fill(gx, gy + gh, gw, 1, hc.dim);
+	if (sc->on)
+		gfx_fill(gx + sc->pos * cw, gy + gh + 1, cw - 1, 2, hc.white);	// where the receiver is now
+	if (pk >= 0) {
+		int mx = gx + pk * cw + cw / 2;
+		for (int k = 0; k < 5; k++)
+			gfx_fill(mx - 4 + k, gy - 6 + k, 9 - 2 * k, 1, hc.amber);
+	}
+	int fy = gy + gh + 5;
+	for (int r = 0; r < hsc.rows; r++)
+		for (int i = 0; i < n; i++)
+			if (hsc.fall[r][i] > -118)
+				gfx_fill(gx + i * cw, fy + r * 2, cw, 2, hud_fall_col(hsc.fall[r][i]));
+	int ly = fy + HUD_SCOPE_FALL * 2 + 8;
+	uint32_t lo = sc->lo_hz, step = sc->step_hz;
+	hud_mhz(t2, sizeof t2, lo, false);
+	hud_text(11, x0 + 8, ly, t2, hc.dim, HL, 76);
+	hud_mhz(t2, sizeof t2, lo + step * (uint32_t)(n - 1), false);
+	hud_text(11, x0 + bw - 12, ly, t2, hc.dim, HR, 76);
+	gfx_fill(gx + (n / 2) * cw + cw / 2, ly - 5, 1, 10, hc.white);	// the centre
+	y += ph + 2;
+
+	// the peak
+	int bh = HUD_BAR_Y - 2 - y;
+	hu_panel(x0, y, bw, bh, 9, HU_TR | HU_BL, hc.panel, hc.prim, 1);
+	int ix = x0 + 10, iw = bw - 22;
+	if (!sc->on) {
+		hud_text(14, ix, y + 18, "PAUSED", hc.amber, HL, iw);
+		hud_text(11, ix, y + bh - 16, "OK: SWEEP AGAIN", hc.dim, HL, iw);
+	} else if (pk >= 0) {
+		hud_text(11, ix, y + 18, "PK", hc.amber, HL, 24);
+		hud_mhz(t2, sizeof t2, lo + (uint32_t)pk * step, true);
+		hud_text(18, ix + 28, y + 18, t2, hc.amber, HL, iw - 28);
+		int8_t d = sc->dbm[pk];
+		sb_init(&b, t1, sizeof t1);
+		sb_str(&b, "LVL ");
+		sb_chr(&b, '-');
+		sb_u32(&b, (uint32_t)-d, 1);
+		sb_str(&b, " DBM");
+		hud_text(14, ix, y + bh - 15, t1, hc.rx, HL, iw - 70);
+		int lv = hu_level(d) / 2, sw = 5;
+		for (int k = 0; k < 10; k++)
+			gfx_fill(ix + iw - 10 * (sw + 2) + k * (sw + 2), y + bh - 20, sw, 8, k < lv ? hc.prim : hc.line);
+	} else {
+		hud_text(14, ix, y + bh / 2, "SWEEPING", hc.dim, HL, iw);
+	}
+	hud_bar(s, sc->on ? "TUNE" : "SWEEP", "", "BACK");
+	ui_draw_banner(s);
+}
+
+const ui_scr_def_t hud_scope_screen;
+const ui_scr_def_t hud_scope_screen = {
+	.name = "scope", .flags = SF_FIELD, .key = hud_scope_key, .draw = hud_scope_draw, .enter = hud_scope_enter,
+};
+
 // Where the caller is, when the name the radio shows has no place in it: the ID database's entry for the ID, then
 // the talker alias ("QD9ABC Christopher W, Boston MA": the words after its comma)
 static void hud_pop_place(const radio_view_t *v, bool db)
@@ -955,6 +1182,10 @@ bool hud_tick(const radio_view_t *v, uint32_t now_ms)
 {
 	if (!hud_active())
 		return false;
+	if (v->scope.on && !hsc.stop_sent && ui_frame()->scr != SCR_SCOPE) {
+		radio_req_scope(0, 0, 0, 0);
+		hsc.stop_sent = true;
+	}
 	bool was = hp.shown, live = false, redraw = false;
 	uint32_t src = 0;
 #if CONFIG_DMR
@@ -1061,14 +1292,10 @@ bool hud_home_key(const input_event_t *ev, const radio_view_t *v)
 		hp.cmd = false;
 		return true;
 	case ACT_DIGIT_3:
-#if CONFIG_GPS_SKY
-		ui_push(SCR_GPS, 0);
-#else
-		ui_toast("GPS: not on this radio");
-#endif
+		ui_toast("Sat Track: coming soon");
 		return true;
 	case ACT_DIGIT_4:
-		ui_toast("Sat Track: coming soon");
+		ui_push(SCR_SCOPE, 0);
 		return true;
 	case ACT_BACK:
 		return true;
@@ -1245,8 +1472,8 @@ static void hud_home_cmd(const radio_view_t *v, const ui_state_t *s)
 	int kh = (HUD_BAR_Y - 2 - y) / 2;
 	hud_cmd_key(x0, y, half + 1, kh, '1', "RADIO", "VIEW", true);
 	hud_cmd_key(x0 + half - 1, y, bw - half + 1, kh, '2', "SCAN", s->scanning ? "ON" : "START", true);
-	hud_cmd_key(x0, y + kh, half + 1, kh, '3', "GPS", "FIX", CONFIG_GPS_SKY);
-	hud_cmd_key(x0 + half - 1, y + kh, bw - half + 1, kh, '4', "SATS", "SOON", false);
+	hud_cmd_key(x0, y + kh, half + 1, kh, '3', "SAT TRK", "SOON", false);
+	hud_cmd_key(x0 + half - 1, y + kh, bw - half + 1, kh, '4', "SCOPE", "1.2 MHZ", true);
 	hud_bar(s, "MENU", "", "*QUICK");
 }
 

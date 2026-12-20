@@ -28,6 +28,256 @@ index b7000a5..062d6e5 100644
 +CONFIG_NET_APRSIS ?= n
 +CONFIG_SNMP ?= n
 +TCP_CONNS ?= 2
+diff --git a/core/radio/radio.h b/core/radio/radio.h
+index 8f573ea..8200630 100644
+--- a/core/radio/radio.h
++++ b/core/radio/radio.h
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright (c) 2026 The RadioFoundry Authors
++// Copyright (c) 2026 Capsule+ (W5ADH) (changes)
+ // The radio core: owns the channel / VFO state, squelch, PTT and the TX timer, and drives board.radio.
+ // It runs in its own task. The UI reads a snapshot and posts requests; it never touches the hardware.
+ #ifndef RADIO_CORE_H
+@@ -371,6 +372,17 @@ typedef struct {
+ #define RADIO_LED_GREEN		0x01u	// radio_view_t.leds
+ #define RADIO_LED_RED		0x02u
+ 
++// Capsule+ band scope: the receiver swept over n frequencies from lo_hz, step_hz apart, and the level heard at each
++// (dBm; -128: not measured yet, or a frequency the radio can't receive). pos: the next one; sweep: finished passes
++#define RADIO_SCOPE_BINS	48
++typedef struct {
++	uint32_t lo_hz, step_hz;
++	uint16_t sweep;
++	uint8_t n, pos;
++	bool on;
++	int8_t dbm[RADIO_SCOPE_BINS];
++} radio_scope_view_t;
++
+ typedef struct {
+ 	radio_state_t state;
+ 	uint8_t tx_deny;	// tx_deny_t, while RS_TX_DENIED
+@@ -388,6 +400,7 @@ typedef struct {
+ 	uint8_t temp;		// which settings are temporary changes: RADIO_TEMP_* bits (temporary == (temp != 0))
+ 	uint8_t squelch;	// 0 = open .. 9 = tight
+ 	bool monitor;		// squelch held open by the user
++	radio_scope_view_t scope;	// Capsule+ band scope
+ 	bool tone_ok;		// the RX tone or code is heard (debounced; true when the channel has no RX tone)
+ 	int16_t rssi_dbm;
+ 	uint8_t noise;
+@@ -597,6 +610,9 @@ void radio_req_dmr_privacy(uint8_t type, uint16_t key);
+ typedef enum { RSCAN_STOP, RSCAN_ZONE, RSCAN_VFO, RSCAN_DUAL, RSCAN_CANCEL, RSCAN_NUISANCE, RSCAN_TOGGLE } radio_scan_cmd_t;
+ void radio_req_scan(uint8_t cmd);		// radio_scan_cmd_t; TOGGLE: stop if scanning, else zone (or VFO in the VFO)
+ void radio_req_scan_vfo(uint32_t lo_hz, uint32_t hi_hz);
++// Capsule+ band scope: sweep n (1..RADIO_SCOPE_BINS) frequencies from lo_hz, step_hz apart, silently and with TX
++// blocked; n = 0 stops it and puts the channel back, or tunes the VFO to tune_hz when it isn't 0 (a peak)
++void radio_req_scope(uint32_t lo_hz, uint32_t step_hz, uint8_t n, uint32_t tune_hz);
+ void radio_req_scan_dual(uint16_t pos);		// the current channel (selected) and zone position pos
+ // Dual watch (CONFIG_DUAL_WATCH; docs/spec/radio-features.md 2.1): the receiver alternates between two channels, each
+ // a channel of any zone or the VFO (its own settings). ref[sel] is the selected one: PTT retunes to it, transmits,
+diff --git a/core/radio/radio_sm.c b/core/radio/radio_sm.c
+index a7372ad..c9c3d79 100644
+--- a/core/radio/radio_sm.c
++++ b/core/radio/radio_sm.c
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright (c) 2026 The RadioFoundry Authors
++// Copyright (c) 2026 Capsule+ (W5ADH) (changes)
+ // The radio core's state machine: channel / zone / VFO selection, software squelch, PTT checks and the TX timer,
+ // and the everyday features around them (docs/spec/radio-features.md): scan, busy channel lockout, roger beep and
+ // 1750 Hz burst, VOX, beeps, the battery monitor and receiver battery saving.
+@@ -7454,6 +7455,101 @@ static void channel_burst(radio_sm_t *sm, uint32_t now_ms)
+ }
+ #endif
+ 
++// ---- Capsule+ band scope ----------------------------------------------------------------------------------------
++// The receiver steps through view.scope's frequencies in FM, SCOPE_SETTLE_MS on each, and the level heard there goes in
++// the view. It is silent (no squelch runs, so the speaker stays off) and nothing transmits: PTT, a scan or a retune
++// ends it first, and stopping it tunes the channel again as it was
++#define SCOPE_SETTLE_MS	20u
++
++static void scope_next(radio_scope_view_t *v)
++{
++	if (++v->pos >= v->n) {
++		v->pos = 0;
++		v->sweep++;
++	}
++}
++
++static void scope_tune(radio_sm_t *sm, uint32_t now_ms)
++{
++	static const subtone_t none = { TONE_NONE, 0 };
++	radio_scope_view_t *v = &sm->view.scope;
++	radio_bw_t bw = v->step_hz >= 25000u ? RADIO_BW_25K : RADIO_BW_12K5;
++	for (uint8_t tries = 0; tries < v->n; tries++) {
++		uint32_t hz = v->lo_hz + (uint32_t)v->pos * v->step_hz;
++		if (board_in_band(hz, false) && board.radio->rx(hz, bw, &none)) {
++			sm->scope_ms = now_ms;
++			return;
++		}
++		v->dbm[v->pos] = -128;	// a frequency the radio can't receive: left empty
++		scope_next(v);
++	}
++}
++
++static void scope_stop(radio_sm_t *sm, uint32_t tune_hz, uint32_t now_ms)
++{
++	if (!sm->scope_on)
++		return;
++	sm->scope_on = false;
++	sm->view.scope.on = false;
++	if (tune_hz != 0 && board_in_band(tune_hz, false)) {
++		radio_req_t r = { .type = RREQ_VFO, .arg = 1 };
++		radio_sm_request(sm, &r, now_ms);
++		r = (radio_req_t){ .type = RREQ_VFO_SET, .arg = (int32_t)tune_hz };
++		radio_sm_request(sm, &r, now_ms);
++	}
++	tune(sm, now_ms);	// the channel (or the VFO) back as it was, in its own mode
++}
++
++static void scope_start(radio_sm_t *sm, uint32_t lo_hz, uint32_t step_hz, uint8_t n, uint32_t now_ms)
++{
++	if (n == 0 || step_hz == 0 || sm->view.state == RS_TX || sm->ptt || sm->hotspot || BENCH_HELD(sm))
++		return;
++	if (n > RADIO_SCOPE_BINS)
++		n = RADIO_SCOPE_BINS;
++	radio_scope_view_t *v = &sm->view.scope;
++	if (!sm->scope_on) {
++		scan_stop(sm, true, now_ms);
++		end_reception(sm, now_ms);
++		// the receiver in FM, the DMR stack and an air mode stopped, as tune() leaves them for an FM channel
++		if (sm->board_mode == RADIO_MODE_DMR)
++			dmr_end(sm);
++#if CONFIG_AIR
++		if (air_running())
++			air_stop(sm);
++#endif
++		if (sm->board_mode != RADIO_MODE_FM) {
++			sm->board_mode = RADIO_MODE_FM;
++			board.radio->set_mode(RADIO_MODE_FM);
++		}
++		sm->scope_on = true;
++		v->sweep = 0;
++	}
++	v->lo_hz = lo_hz;
++	v->step_hz = step_hz;
++	v->n = n;
++	v->pos = 0;
++	v->on = true;
++	memset(v->dbm, -128, sizeof v->dbm);
++	scope_tune(sm, now_ms);
++	outputs(sm);
++	changed(sm);
++}
++
++static void scope_poll(radio_sm_t *sm, uint32_t now_ms)
++{
++	radio_scope_view_t *v = &sm->view.scope;
++	if (now_ms - sm->scope_ms < SCOPE_SETTLE_MS)
++		return;
++	radio_status_t st = { 0 };
++	board.radio->status(&st);
++	int16_t d = st.rssi_dbm < 0 ? st.rssi_dbm : -127;
++	v->dbm[v->pos] = (int8_t)(d < -127 ? -127 : d);
++	scope_next(v);
++	if ((v->pos & 3u) == 0)
++		changed(sm);	// the screen follows every fourth step
++	scope_tune(sm, now_ms);
++}
++
+ // A request that changes what the receiver is tuned to ends a scan first (it stays where it is)
+ static bool retunes(uint8_t type)
+ {
+@@ -7477,6 +7573,16 @@ void radio_sm_request(radio_sm_t *sm, const radio_req_t *req, uint32_t now_ms)
+ 	if (!alert && req->type != RREQ_DMR_FOCUS && req->type != RREQ_SETTINGS && req->type != RREQ_RETUNE) {
+ 		aprs_rf_abort(sm, now_ms);	// the user does something: an APRS transmission gives way
+ 	}
++	if (req->type == RREQ_SCOPE) {
++		if (req->arg <= 0)
++			scope_stop(sm, req->arg2, now_ms);
++		else
++			scope_start(sm, (uint32_t)req->arg, req->arg2 & 0xFFFFFFu, (uint8_t)(req->arg2 >> 24), now_ms);
++		return;
++	}
++	if (sm->scope_on && (retunes(req->type) || req->type == RREQ_PTT || req->type == RREQ_SCAN ||
++			     req->type == RREQ_SCAN_VFO || req->type == RREQ_HS_ENTER))
++		scope_stop(sm, 0, now_ms);	// the band scope gives the receiver back first
+ 	bool busy = sm->view.state == RS_TX || sm->hotspot;	// no retuning while transmitting or a hotspot
+ #if CONFIG_AIR_RAW
+ 	busy = busy || sm->air_bench;				// ... or while the air interface bench has the modem
+@@ -8419,7 +8525,7 @@ void radio_sm_poll(radio_sm_t *sm, uint32_t now_ms)
+ 	}
+ 	// codeplug_serial() before zone_edit_busy(): a zone write that moved indexes has its log entry by then
+ 	if ((sm->reload_pending || codeplug_serial() != sm->codeplug_serial || ZONES_MOVED(sm)) && !ZONE_WRITE_BUSY() &&
+-	    !sm->hotspot && !BENCH_HELD(sm) && !sm->ptt && sm->view.state != RS_TX) {
++	    !sm->scope_on && !sm->hotspot && !BENCH_HELD(sm) && !sm->ptt && sm->view.state != RS_TX) {
+ 		reload(sm, now_ms);
+ 		persist(sm, now_ms);
+ 	}
+@@ -8443,6 +8549,10 @@ void radio_sm_poll(radio_sm_t *sm, uint32_t now_ms)
+ #if CONFIG_NET_USRP
+ 	host_audio_watch(sm, now_ms);
+ #endif
++	if (sm->scope_on) {
++		scope_poll(sm, now_ms);	// the band scope has the receiver: no APRS, squelch, scan or saving
++		return;
++	}
+ #if CONFIG_APRS
+ 	aprs_poll(sm, now_ms);	// before battery saving: beacons are due while the receiver sleeps too
+ #endif
+diff --git a/core/radio/radio_sm.h b/core/radio/radio_sm.h
+index 195b100..1ddb8c0 100644
+--- a/core/radio/radio_sm.h
++++ b/core/radio/radio_sm.h
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright (c) 2026 The RadioFoundry Authors
++// Copyright (c) 2026 Capsule+ (W5ADH) (changes)
+ // The radio core's state machine, without the RTOS: it takes requests and the time, polls board.radio and keeps
+ // the view. radio_task.c runs it in a task; the host tests run it against a fake board.
+ #ifndef RADIO_SM_H
+@@ -181,6 +182,7 @@ typedef enum {
+ 	RREQ_AIR_BENCH,		// the air interface bench (CONFIG_AIR_RAW): arg 1 take the modem, 0 give it back
+ 	RREQ_AIR_TX,		// ... arg 1 key (arg2: the longest time in ms), 0 unkey
+ 	RREQ_NXDN_SET,		// radio_task.c: the pending NXDN settings were copied (radio_nxdn_set_settings); applied here
++	RREQ_SCOPE,		// Capsule+ band scope: arg low Hz (0: stop), arg2 n << 24 | step Hz (stop: the VFO's new Hz, 0 none)
+ } radio_req_type_t;
+ 
+ // RREQ_TONE's argument: which (RADIO_TONE_*) in bits 25:24, the tone type in 23:16, the value in 15:0
+@@ -243,6 +245,8 @@ typedef struct {
+ 
+ typedef struct {
+ 	radio_view_t view;
++	bool scope_on;		// Capsule+ band scope: the receiver is the scope's (view.scope)
++	uint32_t scope_ms;	// when it was tuned to the frequency being measured
+ 	uint32_t serial;		// bumped on every visible change
+ 
+ 	zone_t zone;			// the current zone's channel list
+diff --git a/core/radio/radio_task.c b/core/radio/radio_task.c
+index 3c20e90..4c83f97 100644
+--- a/core/radio/radio_task.c
++++ b/core/radio/radio_task.c
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright (c) 2026 The RadioFoundry Authors
++// Copyright (c) 2026 Capsule+ (W5ADH) (changes)
+ // The radio core's task: a request queue in front of the state machine (radio_sm.c), a status poll every
+ // RADIO_POLL_MS, the DMR call stack every RADIO_TICK_MS, and a snapshot of the view that other tasks copy under a
+ // mutex. It also implements the hotspot's radio operations (hotspot_radio_ops_t): they post requests and never wait,
+@@ -509,6 +510,13 @@ static const debuglink_air_core_t bench_core = { bench_enter, bench_leave, bench
+ 
+ void radio_req_scan(uint8_t cmd) { post(RREQ_SCAN, cmd, 0); }
+ void radio_req_scan_vfo(uint32_t lo_hz, uint32_t hi_hz) { post_pair(RREQ_SCAN_VFO, (int32_t)lo_hz, hi_hz, 0); }
++void radio_req_scope(uint32_t lo_hz, uint32_t step_hz, uint8_t n, uint32_t tune_hz)
++{
++	if (n == 0)
++		post_pair(RREQ_SCOPE, 0, tune_hz, 0);
++	else
++		post_pair(RREQ_SCOPE, (int32_t)lo_hz, (uint32_t)n << 24 | (step_hz & 0xFFFFFFu), 0);
++}
+ void radio_req_scan_dual(uint16_t pos) { post_pair(RREQ_SCAN, RSCAN_DUAL, pos, 0); }
+ bool radio_dtmf_ready(void)
+ {
 diff --git a/core/ui/ui_app.c b/core/ui/ui_app.c
 index a533490..47efc7f 100644
 --- a/core/ui/ui_app.c
@@ -79,7 +329,7 @@ index a533490..47efc7f 100644
  		ui_st.scanning = scanning;
  		dirty = true;
 diff --git a/core/ui/ui_menus.c b/core/ui/ui_menus.c
-index 7b1c44e..380369e 100644
+index 7b1c44e..d94bb1d 100644
 --- a/core/ui/ui_menus.c
 +++ b/core/ui/ui_menus.c
 @@ -1,5 +1,6 @@
@@ -97,7 +347,15 @@ index 7b1c44e..380369e 100644
  #include "ui_svc_aprs.h"
  #include "aprs/aprs_fmt.h"
  #include "font.h"
-@@ -5284,7 +5286,7 @@ static const char *about_text(void)
+@@ -54,6 +56,7 @@ extern const ui_scr_def_t ui_aprs_screen, ui_aprs_heard_screen, ui_aprs_station_
+ extern const ui_scr_def_t ui_fixed_pos_screen;	// ui_position.c
+ #endif
+ extern const ui_scr_def_t ui_gps_screen;	// ui_gps.c
++extern const ui_scr_def_t hud_scope_screen;	// hud_ui.inc (Capsule+)
+ #if CONFIG_DUAL_WATCH
+ extern const ui_scr_def_t ui_dual_screen, ui_dual_pick_screen, ui_dual_zone_screen;	// ui_dual.c
+ #endif
+@@ -5284,7 +5287,7 @@ static const char *about_text(void)
  	// wider than the display and the release wrapped without its label. A release: its name, then the commit it was
  	// built from; any other build: the commit alone
  	sb_str(&b, TR(ABOUT_BODY_FIRMWARE, "Firmware: "));
@@ -106,7 +364,7 @@ index 7b1c44e..380369e 100644
  	if (RFOUNDRY_RELEASE[0] != '\0') {
  		sb_str(&b, TR(ABOUT_BODY_RELEASE, "Release: "));
  		sb_str(&b, RFOUNDRY_RELEASE);
-@@ -5308,15 +5310,12 @@ static const char *about_text(void)
+@@ -5308,15 +5311,12 @@ static const char *about_text(void)
  	// The authors (the copyright line above) are everyone who has contributed: too many to list here, so the page
  	// names the maintainers (AUTHORS) and says where the contributors are listed. One maintainer per line, in AUTHORS
  	// order: a comma-joined list wraps mid-name on every display
@@ -127,6 +385,33 @@ index 7b1c44e..380369e 100644
  	for (unsigned i = 0; i < RFOUNDRY_ABOUT_THIRD_PARTY_COUNT; i++) {
  		sb_chr(&b, '\n');
  		sb_str(&b, about_third[i][0]);
+@@ -7706,6 +7706,7 @@ const ui_scr_def_t *const ui_scr[SCR_COUNT] = {
+ #if CONFIG_GPS_SKY
+ 	[SCR_GPS] = &ui_gps_screen,
+ #endif
++	[SCR_SCOPE] = &hud_scope_screen,
+ #if CONFIG_CRASH_SCREEN
+ 	[SCR_CRASH] = &crash_screen,
+ #endif
+diff --git a/core/ui/ui_nav.h b/core/ui/ui_nav.h
+index ec79772..309875d 100644
+--- a/core/ui/ui_nav.h
++++ b/core/ui/ui_nav.h
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright (c) 2026 The RadioFoundry Authors
++// Copyright (c) 2026 Capsule+ (W5ADH) (changes)
+ // Inside the UI: the navigation stack, the screen table and the helpers the screens share (ui_app.c, ui_menus.c,
+ // ui_find.c). Not for other packages.
+ #ifndef UI_NAV_H
+@@ -45,6 +46,7 @@ typedef enum {
+ #if CONFIG_BACKLIGHT_TEST
+ 	SCR_BL_TEST,			// Settings > Advanced > Backlight tests
+ #endif
++	SCR_SCOPE,			// Capsule+ band scope (hud_ui.inc)
+ 	SCR_COUNT
+ } ui_scr_t;
+ 
 diff --git a/core/ui/ui_screens.c b/core/ui/ui_screens.c
 index 16ac72e..fb8ca64 100644
 --- a/core/ui/ui_screens.c
@@ -205,3 +490,46 @@ index 16ac72e..fb8ca64 100644
 +
 +// Capsule+
 +#include "hud_ui.inc"
+diff --git a/tests/host/sim/ui_sim.c b/tests/host/sim/ui_sim.c
+index e8783fb..ce4aedc 100644
+--- a/tests/host/sim/ui_sim.c
++++ b/tests/host/sim/ui_sim.c
+@@ -1445,6 +1445,38 @@ void radio_req_vfo_set(uint32_t hz)
+ 	view.ch.tx_hz = vfo_tx_hz;
+ 	changed();
+ }
++// Capsule+ band scope: a finished pass at once, three signals at fixed places in the span
++void radio_req_scope(uint32_t lo_hz, uint32_t step_hz, uint8_t n, uint32_t tune_hz)
++{
++	radio_scope_view_t *sc = &view.scope;
++	if (n == 0) {
++		sc->on = false;
++		if (tune_hz)
++			radio_req_vfo_set(tune_hz);
++		changed();
++		return;
++	}
++	uint32_t sig[3] = { lo_hz + step_hz * 30u, lo_hz + step_hz * 14u, lo_hz + step_hz * 40u };
++	static const int lvl[3] = { -62, -84, -97 };
++	sc->lo_hz = lo_hz;
++	sc->step_hz = step_hz;
++	sc->n = n > RADIO_SCOPE_BINS ? RADIO_SCOPE_BINS : n;
++	sc->pos = (uint8_t)(sc->n / 3);
++	sc->on = true;
++	sc->sweep++;
++	for (int i = 0; i < sc->n; i++) {
++		uint32_t hz = lo_hz + (uint32_t)i * step_hz;
++		int d = -121 + (int)((hz / 7919u) % 6u);
++		for (int k = 0; k < 3; k++) {
++			uint32_t off = hz > sig[k] ? hz - sig[k] : sig[k] - hz;
++			int e = off < step_hz / 2 + 1 ? lvl[k] : off < step_hz * 3 / 2 ? lvl[k] - 14 : -200;
++			if (e > d)
++				d = e;
++		}
++		sc->dbm[i] = (int8_t)d;
++	}
++	changed();
++}
+ void radio_req_vfo_tx(uint32_t hz)
+ {
+ 	if (!view.vfo || sim_tx_band(hz ? hz : vfo_rx_hz) < 0)
