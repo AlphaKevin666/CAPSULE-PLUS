@@ -1,5 +1,5 @@
 diff --git a/boards/dm32/config.mk b/boards/dm32/config.mk
-index b7000a5..fa7db49 100644
+index b7000a5..062d6e5 100644
 --- a/boards/dm32/config.mk
 +++ b/boards/dm32/config.mk
 @@ -1,5 +1,6 @@
@@ -9,13 +9,25 @@ index b7000a5..fa7db49 100644
  # DM-32UV feature defaults (config/features.mk lists them all). 880 KB of code space before the codec slot, so RAM is
  # the limit: 211,456 B below the codec's RAM window (boards/dm32/memory.ld, docs/spec/hardware-dm32.md 17.1), the
  # RTOS heap's 33 KB among them (freertos_board.h). Every feature the radio has hardware and glue for is on, and the
-@@ -30,3 +31,6 @@ BOARD_UNSUPPORTED += NAND_STORAGE	# the data flash is SPI NOR, GD25Q128 class (d
+@@ -30,3 +31,18 @@ BOARD_UNSUPPORTED += NAND_STORAGE	# the data flash is SPI NOR, GD25Q128 class (d
  # written, unconfirmed"): off by default, and off in ci's maximal configuration too
  BOARD_NOT_WRITTEN += VOX	# no hal_power_t.mic_level hook yet
  BOARD_NOT_WRITTEN += AUDIO_PROBE	# no board.audio_tap yet
 +
 +# Capsule+: the main image is English only, to save main RAM; Spanish has its own image (make VARIANT=es)
 +CONFIG_LANG_ES ?= n
++# Capsule+: the same main-RAM savings as Capsule. Left out of the DM-32UV images: the single-frequency and split
++# repeaters, over-the-air zone sharing, and the optional services on the cable's network link; two TCP connections
++CONFIG_SFR ?= n
++CONFIG_HOTSPOT_SPLIT ?= n
++CONFIG_ZONE_SHARE ?= n
++CONFIG_NET_HTTP ?= n
++CONFIG_NET_WEBCTL ?= n
++CONFIG_NET_RIGCTL ?= n
++CONFIG_NET_USRP ?= n
++CONFIG_NET_APRSIS ?= n
++CONFIG_SNMP ?= n
++TCP_CONNS ?= 2
 diff --git a/core/ui/ui_app.c b/core/ui/ui_app.c
 index a533490..47efc7f 100644
 --- a/core/ui/ui_app.c
