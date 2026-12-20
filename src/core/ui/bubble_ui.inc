@@ -981,7 +981,7 @@ static void cu_heard(const radio_view_t *v, const ui_state_t *s, int y, int rows
 		return;
 	}
 #endif
-#if CONFIG_UI_BUBBLE && (CONFIG_P25 || CONFIG_NXDN || CONFIG_YSF || CONFIG_M17 || CONFIG_DSTAR)
+#if 0	// Capsule: its air modes' last-caller helpers (classic_air_*), which Capsule+ lacks; those modes take the stock page
 	int idx = classic_air_index(v);
 	if (idx >= 0) {
 		const classic_recent_t *r = &classic_recent[idx];
@@ -1002,6 +1002,9 @@ static bool cu_single_ok(const radio_view_t *v, const ui_state_t *s)
 {
 	if (v->hotspot || v->state == RS_TX_DENIED || s->dmr_off)
 		return false;
+	// Capsule+: P25 and NXDN keep the stock page (in this look's lettering); Bubble draws FM and DMR
+	if (v->ch.mode != RADIO_MODE_FM && v->ch.mode != RADIO_MODE_DMR)
+		return false;
 #if CONFIG_DMR
 	if (v->ch.mode == RADIO_MODE_DMR &&
 	    (v->dmr.sfr_role || v->dmr.focus_id || (v->state == RS_RX && (v->dmr.call.emergency))))
@@ -1013,10 +1016,6 @@ static bool cu_single_ok(const radio_view_t *v, const ui_state_t *s)
 #endif
 #if CONFIG_P25
 	if (v->ch.mode == RADIO_MODE_P25 && v->p25.trunk)
-		return false;
-#endif
-#if CONFIG_NXDN
-	if (v->ch.mode == RADIO_MODE_NXDN && v->nxdn.trunk)
 		return false;
 #endif
 #if CONFIG_MONITOR_SCAN
@@ -1200,7 +1199,7 @@ static __attribute__((noinline)) bool cu_home(const radio_view_t *v, const ui_st
 		}
 	}
 #endif
-#if CONFIG_UI_BUBBLE && (CONFIG_P25 || CONFIG_NXDN || CONFIG_YSF || CONFIG_M17 || CONFIG_DSTAR)
+#if 0	// Capsule: its air modes' last-caller helpers (classic_air_*), which Capsule+ lacks; those modes take the stock page
 	if (classic_air_index(v) >= 0) {
 		static char detail[48];
 		rx = classic_air_caller(v, caller, sizeof caller);
@@ -1347,7 +1346,7 @@ static __attribute__((noinline)) bool cu_home(const radio_view_t *v, const ui_st
 	else if (false)	// Capsule+: no band scope return
 		cu_bar(s, CU_ES("MENU", "MEN\xDA"), CU_ES("TO SCOPE", "ANALIZADOR"), CU_ES("BACK", "ATR\xC1S"));
 	else
-		cu_bar(s, CU_ES("MENU", "MEN\xDA"), "", "A/B");
+		cu_bar(s, CU_ES("MENU", "MEN\xDA"), CU_ES("*QUICK", "*R\xC1PIDO"), "");	// Capsule+: Back is A/B in dual watch only
 	ui_draw_banner(s);
 	return true;
 }

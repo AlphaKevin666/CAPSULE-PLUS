@@ -456,7 +456,8 @@ static void hu_signal(int cx, int cy, int r, int thick, bool tx, bool rx, int16_
 		if (big) {
 			sb_init(&b, db, sizeof db);
 			sb_i32(&b, dbm);
-			sb_str(&b, " DBM");
+			if (!BUB_ON())	// the Bubble look's lettering has room for the number alone
+				sb_str(&b, " DBM");
 			hud_text(11, cx, cy + 8, db, hc.dim, HC, in);
 		}
 	} else {
