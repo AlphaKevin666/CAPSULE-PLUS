@@ -642,6 +642,45 @@ static bool hud_home_ok(const radio_view_t *v)
 	return true;
 }
 
+// A place on up to two lines of up to px, the second taking what doesn't fit on the first (split at a space): the
+// largest face both lines fit in. Returns the lines used
+static int hud_text2(int px, int x, int cy, int gap, const char *str, color_t c, int max_w)
+{
+	static char a[48];
+	if (str == NULL || !str[0])
+		return 0;
+	for (int f = hud_face(px); f >= 0; f--) {
+		const hud_face_t *fc = &hud_faces[f];
+		if (hud_sw(fc, str) <= max_w) {
+			hud_text(fc->px, x, cy, str, c, HL, max_w);
+			return 1;
+		}
+		str_copy(a, sizeof a, str);
+		int cut = -1;
+		for (int k = 0; a[k]; k++) {
+			if (a[k] != ' ')
+				continue;
+			a[k] = 0;
+			bool fits = hud_sw(fc, a) <= max_w;
+			a[k] = ' ';
+			if (!fits)
+				break;
+			cut = k;
+		}
+		if (cut < 0 || (hud_sw(fc, a + cut + 1) > max_w && f > 0))
+			continue;
+		a[cut] = 0;
+		hud_text(fc->px, x, cy, a, c, HL, max_w);
+		hud_text(fc->px, x, cy + gap, a + cut + 1, c, HL, max_w);
+		return 2;
+	}
+	hud_text(px, x, cy, str, c, HL, max_w);
+	return 1;
+}
+
+static void hud_alias_fill(uint32_t src, char *call, size_t cn, char *name, size_t nn, char *loc, size_t ln);
+static uint32_t hud_pane_src(int pane);
+
 static void hud_home_single(const radio_view_t *v, const ui_state_t *s)
 {
 	int w = gfx_width();
@@ -691,11 +730,11 @@ static void hud_home_single(const radio_view_t *v, const ui_state_t *s)
 	hud_strip(v, s);
 
 	// ---- the top window
-	int x0 = HUD_PAD, ww = w - 2 * HUD_PAD, y0 = HUD_BODY_Y + 2, wh = 160;
-	color_t edge = tx ? hc.tx : rxing ? hc.rx : hc.prim;
+	int x0 = HUD_PAD, ww = w - 2 * HUD_PAD, y0 = HUD_BODY_Y + 2, wh = 166;
+	color_t edge = tx ? hc.tx : rxing ? hc.rx : hc.amber;	// the channel in use, framed in amber
 	hu_panel(x0, y0, ww, wh, 14, HU_TL | HU_BR, hc.panel, edge, 2);
-	hu_corner(x0 + ww - 5, y0, -1, 1, 22, hc.bright);
-	hu_corner(x0, y0 + wh - 8, 1, -1, 22, hc.bright);
+	hu_corner(x0 + ww - 5, y0, -1, 1, 22, edge);
+	hu_corner(x0, y0 + wh - 8, 1, -1, 22, edge);
 	int ix = x0 + 12, iw = ww - 27, cy = y0 + 15;
 	int nx = ix;
 	if (!v->vfo && v->channel_number) {
@@ -741,10 +780,18 @@ static void hud_home_single(const radio_view_t *v, const ui_state_t *s)
 		sb_u32(&b, v->dmr.call.src, 1);
 		hud_text(11, ix + iw, ly, opt, hc.dim, HR, iw / 2);
 #endif
-		hud_text(30, ix, ly + 22, call, hc.rx, HL, iw);
+		// a caller the database doesn't have: the name and place from their talker alias (as the Incoming RX window)
+		hud_alias_fill(v->dmr.call.src, call, sizeof call, name, sizeof name, loc, sizeof loc);
+		hud_text(30, ix, ly + 20, call, hc.rx, HL, iw);
 		bool id_only = call[0] >= '0' && call[0] <= '9' && !name[0];
-		hud_text(18, ix, ly + 50, id_only ? "NOT IN DATABASE" : name, id_only ? hc.dim : hc.white, HL, iw);
-		hud_text(14, ix, ly + 70, loc, hc.dim, HL, iw);
+		hud_text(18, ix, ly + 44, id_only ? "NOT IN DATABASE" : name, id_only ? hc.dim : hc.white, HL, iw);
+		// the place, in white on up to two lines, after an amber marker
+		if (loc[0]) {
+			hu_chev(ix, ly + 63, 6, hc.amber);
+			hud_text2(14, ix + 11, ly + 63, 15, loc, hc.white, iw - 11);
+		} else {
+			hud_text(11, ix, ly + 63, "LOCATION NOT KNOWN", hc.line, HL, iw);
+		}
 	} else {
 		hud_text(11, ix, ly, rxing ? "RECEIVING" : s->scanning ? "SCANNING" : "LISTENING", rxing ? hc.rx : hc.prim,
 			 HL, iw / 2);
@@ -832,7 +879,7 @@ static void hud_home_single(const radio_view_t *v, const ui_state_t *s)
 	int mr = ((bh - 4) < (rw - 3) ? (bh - 4) : (rw - 3)) / 2 - 9;
 	hu_signal(rx0 + (rw - 3) / 2, by + (bh - 4) / 2 + 1, mr, 7, tx, rxing, v->rssi_dbm, pn, true);
 
-	hud_keys(s, "MENU", "A/B");
+	hud_keys(s, "MENU", "");
 	ui_draw_banner(s);
 }
 
@@ -843,13 +890,14 @@ static void hud_dual_pane(const radio_view_t *v, const ui_state_t *s, int i, int
 	const ui_dual_pane_t *p = &s->dual.pane[i];
 	int w = gfx_width(), x0 = HUD_PAD, bw = w - 2 * HUD_PAD;
 	bool sel = s->dual.sel == i, tx = sel && v->state == RS_TX, rx = !tx && p->rx;
-	color_t edge = tx ? hc.tx : rx ? hc.rx : sel ? hc.prim : hc.line;
+	// the selected channel (the one PTT talks on) is framed in amber
+	color_t edge = tx ? hc.tx : rx ? hc.rx : sel ? hc.amber : hc.line;
 	hu_panel(x0, y, bw, ph, 12, i ? (HU_TR | HU_BL) : (HU_TL | HU_BR), hc.panel, edge, sel ? 2 : 1);
 	if (sel) {
 		if (i == 0)
-			hu_corner(x0 + bw - 5, y, -1, 1, 18, hc.bright);
+			hu_corner(x0 + bw - 5, y, -1, 1, 18, tx || rx ? edge : hc.amber);
 		else
-			hu_corner(x0, y + ph - 8, 1, -1, 18, hc.bright);
+			hu_corner(x0, y + ph - 8, 1, -1, 18, tx || rx ? edge : hc.amber);
 	}
 	static char buf[64], up[64], call[24], name[32], loc[40], plain[HUD_ALT_MAX];
 	sbuf_t b;
@@ -860,7 +908,7 @@ static void hud_dual_pane(const radio_view_t *v, const ui_state_t *s, int i, int
 	else if (rx)
 		hu_tag(ix, cy - 8, 20, 16, ab, hc.rx, 0, hc.ink);
 	else if (sel)
-		hu_tag(ix, cy - 8, 20, 16, ab, hc.prim, 0, hc.ink);
+		hu_tag(ix, cy - 8, 20, 16, ab, hc.amber, 0, hc.ink);
 	else
 		hu_tag(ix, cy - 8, 20, 16, ab, 0, hc.dim, hc.dim);
 	int nx = ix + 26;
@@ -880,14 +928,19 @@ static void hud_dual_pane(const radio_view_t *v, const ui_state_t *s, int i, int
 		bool more;
 		gfx_text_alt(p->caller, 0, plain, sizeof plain, &more);
 		hud_split_caller(plain, 0, call, sizeof call, name, sizeof name, loc, sizeof loc);
-		hud_text(24, ix, y + 46, call, hc.rx, HL, tw);
-		sb_init(&b, buf, sizeof buf);
-		sb_str(&b, name);
-		if (loc[0]) {
-			sb_chr(&b, ' ');
-			sb_str(&b, loc);
+		// the pane's text is short: the database's whole entry, or the talker alias, gives the place
+		uint32_t src = hud_pane_src(i);
+		if (src && !loc[0]) {
+			static char c2[24], n2[32];
+			hud_split_caller(hud_caller_text(src, ""), src, c2, sizeof c2, n2, sizeof n2, loc, sizeof loc);
+			if (c2[0] && !(c2[0] >= '0' && c2[0] <= '9'))
+				str_copy(call, sizeof call, c2);
+			if (!name[0])
+				str_copy(name, sizeof name, n2);
+			hud_alias_fill(src, call, sizeof call, name, sizeof name, loc, sizeof loc);
 		}
-		hud_text(14, ix, y + 68, buf, hc.white, HL, tw);
+		hud_text(24, ix, y + 46, call, hc.rx, HL, tw);
+		hud_text(14, ix, y + 68, name, hc.white, HL, tw);
 	} else if (tx) {
 		hud_upper(up, sizeof up, sending_data(v) ? TR(STATE_SENDING, "SENDING") : TR(STATE_TALKING, "TALKING"));
 		hud_text(18, ix, y + 46, up, hc.tx, HL, tw);
@@ -900,12 +953,18 @@ static void hud_dual_pane(const radio_view_t *v, const ui_state_t *s, int i, int
 		hud_text(11, ix, y + 66, up, hc.dim, HL, tw);
 	}
 	gfx_fill(ix, y + ph - 34, tw, 1, hc.line);
-	uint32_t hz = tx && v->ch.tx_hz ? v->ch.tx_hz : p->rx_hz;
-	sb_init(&b, buf, sizeof buf);
-	sb_freq(&b, hz);
-	hud_text(14, ix, y + ph - 21, buf, tx ? hc.tx : sel ? hc.prim : hc.dim, HL, tw * 2 / 3);
-	hud_text(11, ix + tw, y + ph - 21, ui_mode_name(p->mode), hc.dim, HR, tw / 3);
-	hu_signal(ix + iw - mw / 2 + 2, y + 30 + (ph - 34) / 2, 25, 5, tx, rx, p->rssi_dbm, "", false);
+	if (rx && loc[0]) {
+		// receiving: the caller's place on the foot, where the frequency is the rest of the time
+		hu_chev(ix, y + ph - 21, 6, hc.amber);
+		hud_text(14, ix + 11, y + ph - 21, loc, hc.white, HL, iw - 11);	// under the meter too
+	} else {
+		uint32_t hz = tx && v->ch.tx_hz ? v->ch.tx_hz : p->rx_hz;
+		sb_init(&b, buf, sizeof buf);
+		sb_freq(&b, hz);
+		hud_text(14, ix, y + ph - 21, buf, tx ? hc.tx : sel ? hc.prim : hc.dim, HL, tw * 2 / 3);
+		hud_text(11, ix + tw, y + ph - 21, ui_mode_name(p->mode), hc.dim, HR, tw / 3);
+	}
+	hu_signal(ix + iw - mw / 2 + 2, y + 30 + (ph - 34) / 2 - (rx && loc[0] ? 6 : 0), 25, 5, tx, rx, p->rssi_dbm, "", false);
 }
 
 static void hud_home_dual(const radio_view_t *v, const ui_state_t *s)
@@ -941,7 +1000,26 @@ static struct {
 	uint32_t heard_src, heard_ms;	// the last caller and when (# adds them to the buddies)
 	uint32_t closed;	// the call the window was closed on: it stays closed until that call ends
 	char call[24], name[32], loc[40], tg[40];
-} hp = { .cmd = true, .pane = 0xFF };
+} hp = { .cmd = false, .pane = 0xFF };
+
+// The caller the Incoming RX window has for a dual watch side, 0 none
+static uint32_t hud_pane_src(int pane)
+{
+	return hp.pane == pane && hp.live ? hp.src : 0;
+}
+
+// What the Incoming RX window knows of this caller (their talker alias) where the database had nothing
+static void hud_alias_fill(uint32_t src, char *call, size_t cn, char *name, size_t nn, char *loc, size_t ln)
+{
+	if (hp.src != src)
+		return;
+	if (!loc[0] && hp.loc[0])
+		str_copy(loc, ln, hp.loc);
+	if (!name[0] && hp.name[0])
+		str_copy(name, nn, hp.name);
+	if (hp.call[0] && !(hp.call[0] >= '0' && hp.call[0] <= '9') && call[0] >= '0' && call[0] <= '9')
+		str_copy(call, cn, hp.call);
+}
 
 static bool hud_pop_context(const ui_state_t *s)
 {
@@ -2195,7 +2273,18 @@ bool hud_tick(const radio_view_t *v, uint32_t now_ms)
 void hud_go_home(void);
 void hud_go_home(void)
 {
+	hp.cmd = false;		// Home is the watch (dual, or single); the Command Center is SK1 held
+}
+
+// SK1 held, from anywhere: the Command Center over Home
+bool hud_open_cmd(void);
+bool hud_open_cmd(void)
+{
+	if (!hud_active())
+		return false;
+	ui_go_home();
 	hp.cmd = true;
+	return true;
 }
 
 // Home's keys before the radio's own: the Incoming RX window, then the Command Center's shortcuts. True: used
@@ -2222,10 +2311,13 @@ bool hud_home_key(const input_event_t *ev, const radio_view_t *v)
 		}
 	}
 	if (!hp.cmd) {
-		if (press && ev->action == ACT_BACK && !ui_st.entry) {
-			hp.cmd = true;
+#if CONFIG_DUAL_WATCH
+		// Back on the dual watch screen is its A/B key: the other channel
+		if (press && ev->action == ACT_BACK && !ui_st.entry && ui_st.dual.on) {
+			ui_dual_ab_key();
 			return true;
 		}
+#endif
 		return false;
 	}
 	bool digit = ev->action >= ACT_DIGIT_0 && ev->action <= ACT_DIGIT_9;
@@ -2255,6 +2347,7 @@ bool hud_home_key(const input_event_t *ev, const radio_view_t *v)
 		ui_push(SCR_BUDDIES, 0);
 		return true;
 	case ACT_BACK:
+		hp.cmd = false;		// back to the watch
 		return true;
 	default:
 		break;
@@ -2309,7 +2402,7 @@ static void hud_cmd_channel(const radio_view_t *v, const ui_state_t *s, int i, i
 		tx = v->state == RS_TX;
 		rx = v->state == RS_RX;
 	}
-	color_t edge = tx ? hc.tx : rx ? hc.rx : on && sel ? hc.prim : hc.line;
+	color_t edge = tx ? hc.tx : rx ? hc.rx : on && sel ? hc.amber : hc.line;
 	hu_panel(x, y, pw, ph, 9, i ? HU_TR | HU_BL : HU_TL | HU_BR, hc.panel, edge, on && sel ? 2 : 1);
 	int ix = x + 8, iw = pw - 19;
 	const char *ab = i ? "B" : "A";
@@ -2317,15 +2410,15 @@ static void hud_cmd_channel(const radio_view_t *v, const ui_state_t *s, int i, i
 		hu_tag(ix, y + 6, 20, 16, ab, hc.tx, 0, hc.white);
 	else if (rx)
 		hu_tag(ix, y + 6, 20, 16, ab, hc.rx, 0, hc.ink);
-	else if (on)
-		hu_tag(ix, y + 6, 20, 16, ab, hc.prim, 0, hc.ink);
+	else if (on && sel)
+		hu_tag(ix, y + 6, 20, 16, ab, hc.amber, 0, hc.ink);
 	else
 		hu_tag(ix, y + 6, 20, 16, ab, 0, hc.dim, hc.dim);
 	hud_text(11, ix + iw, y + 14, tx ? "TX" : rx ? "RX" : on ? "STBY" : "OFF", tx ? hc.tx : rx ? hc.rx : hc.dim,
 		 HR, iw - 26);
 	if (!on) {
 		hud_text(14, ix, y + 34, "DUAL OFF", hc.line, HL, iw);
-		hud_text(11, ix, y + ph - 13, "HOLD SK2", hc.line, HL, iw);
+		hud_text(11, ix, y + ph - 13, "PRESS SK2", hc.line, HL, iw);
 		return;
 	}
 	hud_upper(up, sizeof up, buf);
@@ -2460,58 +2553,72 @@ static void hud_home_cmd(const radio_view_t *v, const ui_state_t *s)
 	hud_cmd_key(x0 + half - 1, y, bw - half + 1, kh, '2', "SCAN", s->scanning ? "ON" : "START", true);
 	hud_cmd_key(x0, y + kh, half + 1, kh, '3', "SAT TRK", CONFIG_SATELLITE_TLE ? "PASSES" : "NOT BUILT", CONFIG_SATELLITE_TLE);
 	hud_cmd_key(x0 + half - 1, y + kh, bw - half + 1, kh, '4', "SCOPE", "1.2 MHZ", true);
-	hud_keys(s, "MENU", "");
+	hud_keys(s, "MENU", "BACK");
 }
 
 // ---- the Incoming RX window ---------------------------------------------------------------------------------------
 
+// The Incoming RX window: the call sign, the name and ID beside the S-meter, then the station's location across the
+// whole window (on two lines when it is long) and the talkgroup. HOLD and CLOSE are the soft keys
 static void hud_popup(const ui_state_t *s)
 {
 	int w = gfx_width();
-	int x0 = HUD_PAD + 6, bw = w - 2 * x0, y0 = HUD_BODY_Y + 18, h = 212;
-	gfx_fill(x0 - 5, y0 - 5, bw + 10, h + 10, hc.bg);
-	hu_panel(x0, y0, bw, h, 14, HU_TL | HU_BR, hc.panel, hp.buddy ? hc.amber : hc.rx, 2);
-	hu_corner(x0 + bw - 5, y0, -1, 1, 22, hc.bright);
-	hu_corner(x0, y0 + h - 8, 1, -1, 22, hc.bright);
+	int x0 = HUD_PAD + 4, bw = w - 2 * x0, y0 = HUD_BODY_Y + 8, h = HUD_BAR_Y - 6 - y0;
+	gfx_fill(x0 - 4, y0 - 5, bw + 8, h + 9, hc.bg);
+	color_t edge = hp.buddy ? hc.amber : hc.rx;
+	hu_panel(x0, y0, bw, h, 14, HU_TL | HU_BR, hc.panel, edge, 2);
+	hu_corner(x0 + bw - 5, y0, -1, 1, 22, edge);
+	hu_corner(x0, y0 + h - 8, 1, -1, 22, edge);
 	int ix = x0 + 12, iw = bw - 27, cy = y0 + 15;
+	int tags = 0;
+	if (hp.pane <= 1) {
+		hu_tag(ix + iw - 22, cy - 8, 22, 16, hp.pane ? "B" : "A", hc.rx, 0, hc.ink);
+		tags = 28;
+	}
+	if (hp.held) {
+		hu_tag(ix + iw - tags - 48, cy - 8, 48, 16, "HELD", hc.amber, 0, hc.ink);
+		tags += 54;
+	}
 	if (hp.buddy) {	// a gold star and the buddy line
 		for (int k = 0; k < 6; k++)
 			gfx_fill(ix + 5 - k, cy - 5 + k, 2 * k + 1, 1, hc.amber), gfx_fill(ix + 5 - k, cy + 5 - k, 2 * k + 1, 1, hc.amber);
-		hud_text(11, ix + 16, cy, "BUDDY ON THE AIR", hc.amber, HL, iw - 44);
+		hud_text(11, ix + 16, cy, "BUDDY ON THE AIR", hc.amber, HL, iw - 16 - tags);
 	} else {
 		hu_chev(ix, cy, 10, hc.rx);
-		hud_text(11, ix + 16, cy, "INCOMING RX", hc.rx, HL, iw - 60);
+		hud_text(11, ix + 16, cy, "INCOMING RX", hc.rx, HL, iw - 16 - tags);
 	}
-	if (hp.pane <= 1)
-		hu_tag(ix + iw - 22, cy - 8, 22, 16, hp.pane ? "B" : "A", hc.rx, 0, hc.ink);
 	hu_ruler(ix, y0 + 29, iw);
-	// the call sign across the top; name, location and ID on the left, the S-meter in the corner
-	hud_text(30, ix, y0 + 52, hp.call, hc.rx, HL, iw);
-	int mr = 30, mcx = ix + iw - mr - 2, mcy = y0 + 112;
-	int tw = iw - 2 * mr - 12;
+	// the call sign across the top; name and ID on the left, the S-meter at the right
+	hud_text(30, ix, y0 + 51, hp.call, hc.rx, HL, iw);
+	int mr = 30, mcx = ix + iw - mr - 2, mcy = y0 + 98;
+	int tw = iw - 2 * mr - 10;
 	bool id_only = hp.call[0] >= '0' && hp.call[0] <= '9' && !hp.name[0];
 	if (id_only)
-		hud_text(11, ix, y0 + 82, "NOT IN DATABASE", hc.dim, HL, tw);
+		hud_text(11, ix, y0 + 80, "NOT IN DATABASE", hc.dim, HL, tw);
 	else
-		hud_text(18, ix, y0 + 82, hp.name, hc.white, HL, tw);
-	hud_text(14, ix, y0 + 103, hp.loc[0] ? hp.loc : "LOCATION UNKNOWN", hp.loc[0] ? hc.white : hc.line, HL, tw);
+		hud_text(18, ix, y0 + 80, hp.name, hc.white, HL, tw);
 	static char idt[20], up[48];
 	sbuf_t b;
 	sb_init(&b, idt, sizeof idt);
 	sb_str(&b, "ID ");
 	sb_u32(&b, hp.src, 1);
-	hud_text(14, ix, y0 + 124, idt, hc.dim, HL, tw);
+	hud_text(14, ix, y0 + 104, idt, hc.dim, HL, tw);
 	hu_signal(mcx, mcy, mr, 6, false, hp.live, hp.dbm, "", true);
-	hud_upper(up, sizeof up, hp.tg);
-	gfx_fill(ix, y0 + 146, iw, 1, hc.line);
-	int lw = hud_text(11, ix, y0 + 159, "TG", hc.dim, HL, 30) + 8;
-	hud_text(14, ix + iw, y0 + 159, up, hc.white, HR, iw - lw);
-	int bw2 = (iw - 6) / 2, by = y0 + h - 36;
-	if (hp.held)
-		hu_tag(ix, by, bw2, 20, "HELD", hc.amber, 0, hc.ink);
+	// the location, the whole width
+	int ly = y0 + 140;
+	gfx_fill(ix, ly - 9, iw, 1, hc.line);
+	hu_chev(ix, ly + 6, 7, hc.amber);
+	hud_text(11, ix + 12, ly + 6, "LOCATION", hc.amber, HL, iw - 12);
+	if (hp.loc[0])
+		hud_text2(18, ix, ly + 27, 21, hp.loc, hc.white, iw);
 	else
-		hu_tag(ix, by, bw2, 20, "HOLD", 0, hc.amber, hc.amber);
-	hu_tag(ix + bw2 + 6, by, bw2, 20, "DISMISS", 0, hc.dim, hc.dim);
+		hud_text(14, ix, ly + 27, "NOT KNOWN", hc.line, HL, iw);
+	// the talkgroup along the foot
+	int fy = y0 + h - 18;
+	gfx_fill(ix, fy - 13, iw, 1, hc.line);
+	hud_upper(up, sizeof up, hp.tg);
+	int lw = hud_text(11, ix, fy, "TG", hc.dim, HL, 30) + 8;
+	hud_text(14, ix + iw, fy, up, hc.white, HR, iw - lw);
 	hud_keys(s, hp.held ? "FREE" : "HOLD", "CLOSE");
 }
 

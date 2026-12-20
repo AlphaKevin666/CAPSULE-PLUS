@@ -13,10 +13,22 @@ index c649609..96f8f3b 100644
  CORE_DIRS += core/snmp
  endif
 diff --git a/boards/dm32/board.c b/boards/dm32/board.c
-index 6b19fff..9d11828 100644
+index 6b19fff..933b26d 100644
 --- a/boards/dm32/board.c
 +++ b/boards/dm32/board.c
-@@ -215,13 +215,15 @@ void board_early_init(void)
+@@ -62,8 +62,9 @@ static const keymap_entry_t keymap[] = {
+ 	{ KEY_7, ACT_DIGIT_7, ACT_DIGIT_7, false, false, 0 },
+ 	{ KEY_8, ACT_DIGIT_8, ACT_DIGIT_8, false, false, 0 },
+ 	{ KEY_9, ACT_DIGIT_9, ACT_DIGIT_9, false, false, 0 },
+-	{ KEY_SK1, ACT_MONITOR, ACT_MONITOR, true, false, 0 },
+-	{ KEY_SK2, ACT_AB, ACT_USER_2, false, false, 0 },
++	// Capsule+: SK1 scan, held the Command Center (ACT_USER_3); SK2 single / dual watch
++	{ KEY_SK1, ACT_SCAN, ACT_USER_3, false, false, 0 },
++	{ KEY_SK2, ACT_DUAL_WATCH, ACT_DUAL_WATCH, false, false, 0 },
+ 	{ KEY_PTT, ACT_PTT, ACT_PTT, true, false, 0 },
+ };
+ 
+@@ -215,13 +216,15 @@ void board_early_init(void)
  
  // Everything the core stores lives above the write floor (hardware-dm32.md 10.1): the open-firmware codeplug's 64 KB
  // "EEPROM" image at 0x700000, a decoded calibration copy from other firmware left alone at 0x710000, the settings ring
@@ -1548,7 +1560,7 @@ index 7253ac4..9a58648 100644
  
  // Pages: settings_t is stored as records of SETTINGS_PAGE_BYTES each (settings-store.md 2.1). Only the pages its size
 diff --git a/core/ui/ui_app.c b/core/ui/ui_app.c
-index a533490..47efc7f 100644
+index a533490..36517bd 100644
 --- a/core/ui/ui_app.c
 +++ b/core/ui/ui_app.c
 @@ -1,5 +1,6 @@
@@ -1558,7 +1570,7 @@ index a533490..47efc7f 100644
  // The UI's behavior (docs/ux/information-architecture.md, docs/spec/ui.md): the navigation stack, the keys with
  // one meaning everywhere (P3), Home, quick settings, banners and interruptions, key lock, Recent. No RTOS: ui.c
  // runs it in the UI task and the host simulator runs it on a PC.
-@@ -30,6 +31,12 @@
+@@ -30,6 +31,13 @@
  #endif
  #if CONFIG_HOTSPOT
  #include "hotspot/hotspot.h"
@@ -1567,11 +1579,12 @@ index a533490..47efc7f 100644
 +bool hud_home_key(const input_event_t *ev, const radio_view_t *v);
 +bool hud_tick(const radio_view_t *v, uint32_t now_ms);
 +void hud_go_home(void);
++bool hud_open_cmd(void);
 +
  #endif
  
  #define UI_STACK_MAX		6
-@@ -236,6 +243,7 @@ void ui_go_home(void)
+@@ -236,6 +244,7 @@ void ui_go_home(void)
  	cp_question_gone(1);
  	left(1);
  	sp = 0;
@@ -1579,7 +1592,7 @@ index a533490..47efc7f 100644
  	ui_st.quick_edit = false;
  	entry_cancel();
  	update_focus_target();
-@@ -1110,6 +1118,8 @@ static bool talk_step(int dir)
+@@ -1110,6 +1119,8 @@ static bool talk_step(int dir)
  
  bool ui_home_key(const input_event_t *ev)
  {
@@ -1588,7 +1601,17 @@ index a533490..47efc7f 100644
  #if CONFIG_DUAL_WATCH
  	if (ui_dual_home_key(ev))
  		return true;
-@@ -2547,6 +2557,8 @@ bool ui_app_tick(const radio_view_t *v, uint32_t now_ms)
+@@ -2231,7 +2242,8 @@ void ui_app_key(const input_event_t *ev)
+ 		return;
+ 	}
+ 	if (ev->action == ACT_USER_3 && ev->gesture == GESTURE_LONG) {
+-		ui_toast(TR(WHY_VOICE_PROMPTS_NOT_IN_BUILD, "Voice prompts: not in this build"));
++		if (!hud_open_cmd())		// Capsule+: SK1 held, the Command Center
++			ui_toast(TR(WHY_VOICE_PROMPTS_NOT_IN_BUILD, "Voice prompts: not in this build"));
+ 		return;
+ 	}
+ 	// In text entry * and # are the typewriter's keys, not quick settings or a banner's
+@@ -2547,6 +2559,8 @@ bool ui_app_tick(const radio_view_t *v, uint32_t now_ms)
  	if (ui_dual_tick(v, now_ms))
  		dirty = true;
  #endif
@@ -1597,6 +1620,29 @@ index a533490..47efc7f 100644
  	if (scanning != ui_st.scanning && (ui_svc_features() & UI_FEAT_SCAN)) {
  		ui_st.scanning = scanning;
  		dirty = true;
+diff --git a/core/ui/ui_dual.c b/core/ui/ui_dual.c
+index 879e44a..9f4cb70 100644
+--- a/core/ui/ui_dual.c
++++ b/core/ui/ui_dual.c
+@@ -972,8 +972,17 @@ static bool resume_poll(ui_dual_t *d, const radio_view_t *v)
+ 		return false;	// not on a channel yet
+ 	resume = false;
+ 	int32_t code = ui_svc_setting_get(UI_SET_DUAL_B);
+-	if (!(code & UI_DUAL_ON))
++	if (!(code & UI_DUAL_ON)) {
++		// Capsule+: dual watch is Home. A radio that has never run it starts it with the next channel as B; once
++		// the user turns it off (B is then saved, without UI_DUAL_ON) it stays off
++		ui_dual_ref_t here, b;
++		if ((code & UI_DUAL_CODE) == 0) {
++			ref_here(v, &here);
++			if (b_default(&here, &b))
++				return ui_dual_start(&b);
++		}
+ 		return false;
++	}
+ 	uint8_t sel = (code & UI_DUAL_B_SEL) ? 1 : 0;
+ 	ui_dual_ref_t other;
+ 	if (!find_code(code & UI_DUAL_CODE, v->zone_index, &other))
 diff --git a/core/ui/ui_menus.c b/core/ui/ui_menus.c
 index 7b1c44e..4cec065 100644
 --- a/core/ui/ui_menus.c
@@ -1854,7 +1900,7 @@ index ad6467c..d6b5181 100644
  	uint32_t end = 0;
  	for (unsigned i = 0; i < sizeof(ends) / sizeof(ends[0]); i++) {
 diff --git a/tests/host/sim/ui_sim.c b/tests/host/sim/ui_sim.c
-index e8783fb..7bb9a02 100644
+index e8783fb..33ed3df 100644
 --- a/tests/host/sim/ui_sim.c
 +++ b/tests/host/sim/ui_sim.c
 @@ -1,5 +1,6 @@
@@ -2096,7 +2142,16 @@ index e8783fb..7bb9a02 100644
  	view.hotspot = hotspot_on;
  	if (ui_app_tick(&view, now_ms))
  		ui_app_draw();
-@@ -3244,12 +3463,16 @@ static bool run_token(char *t, char *err, size_t len)
+@@ -2499,6 +2718,8 @@ static const struct { const char *name; uint8_t action; } keys[] = {
+ 
+ static bool on_map(uint8_t action, bool lng)
+ {
++	if (action == ACT_USER_3 && lng)	// Capsule+: SK1 held, the Command Center (the DM-32UV's key map)
++		return true;
+ 	if ((action >= ACT_POWER && action <= ACT_VOLUME) || action == ACT_VFO_TOGGLE || action == ACT_DUAL_WATCH ||
+ 	    action == ACT_AB || action == ACT_TALK_TARGET || action == ACT_TALK_LABEL)
+ 		// any side key can be set to send these; the few-key map has none, but a radio with side keys and no QUICK key
+@@ -3244,12 +3465,16 @@ static bool run_token(char *t, char *err, size_t len)
  		return true;
  	}
  	if (strcmp(t, "splash") == 0) {		// the boot screen (last in a script: nothing redraws over it)
@@ -2113,3 +2168,24 @@ index e8783fb..7bb9a02 100644
  		ui_draw_splash(board.name, "a1b2c3d4", l1, l2);
  		return true;
  	}
+@@ -3438,3 +3663,20 @@ bool sim_run(const char *script, char *err, size_t err_len)
+ 	(void)cur_map;
+ 	return true;
+ }
++
++// Capsule+: a few ID database records ("CALL First City ST", the flasher's default), for the caller screens
++bool dmr_iddb_lookup(uint32_t id, char *out, size_t len);
++bool dmr_iddb_lookup(uint32_t id, char *out, size_t len)
++{
++	static const struct { uint32_t id; const char *text; } db[] = {
++		{ 3148001, "W5ADH Jamie Fort Worth TX" },
++		{ 3148002, "KF5XYZ Christopher North Richland Hills TX" },
++		{ 3106002, "N6ABC Maria San Luis Obispo CA" },
++	};
++	for (size_t i = 0; i < sizeof db / sizeof db[0]; i++)
++		if (db[i].id == id) {
++			snprintf(out, len, "%s", db[i].text);
++			return true;
++		}
++	return false;
++}
