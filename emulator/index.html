@@ -452,26 +452,23 @@ function rxPopup(t) {
   const hw = T('INCOMING RX', X + 22, Y + 9, 8, C.w, 'left', 120);
   T('// ' + c.side + ' [' + ch.mode + ']', X + 26 + hw, Y + 10, 6, C.rx, 'left', 80);
   T(st.held ? '[HELD]' : '[RX]', X + w - 8, Y + 10, 7, st.held ? C.a : C.rx, 'right');
-  // the station
+  // the station: call sign across the top; name, location and DMR ID on the left, the S-meter in the corner
   box(X + 10, Y + 30, w - 20, 160, 6, [0, 0, 0, 0], mix(C.bg, C.rx, .08), mix(C.rx, C.bg, .4));
   brackets(X + 14, Y + 34, w - 28, 152, 6, C.rx, 1.2);
-  T(c.cs || c.id, X + w / 2, Y + 40, 26, C.w, 'center', w - 36);
-  T(c.cs ? c.name + ' // ' + c.loc : 'NOT IN DATABASE', X + w / 2, Y + 74, 7, C.p, 'center', w - 36);
-  T('ID: ' + c.id, X + w / 2, Y + 86, 7, C.p, 'center');
-  for (let i = X + 18; i < X + w - 18; i += 4) rect(i, Y + 101, 2, 1, mix(C.rx, C.bg, .5));
-  // the talkgroup and the signal
-  brackets(X + 18, Y + 108, 88, 74, 5, C.d, 1);
-  T('TALKGROUP', X + 62, Y + 114, 6, C.d, 'center');
-  T(ch.tg ? 'TG ' + ch.tg : ch.f.replace(/0+$/, '0'), X + 62, Y + 126, 12, C.w, 'center', 84);
-  T(ch.tgn || 'PL ' + ch.pl, X + 62, Y + 146, 7, C.p, 'center', 84);
-  T(ch.ts ? 'TS' + ch.ts + ' // CC' + ch.cc : '', X + 62, Y + 160, 6, C.d, 'center', 84);
-  ln([[X + 112.5, Y + 110], [X + 112.5, Y + 182]], mix(C.rx, C.bg, .5));
-  const cx = X + 164, cy = Y + 148, d = c.rssi + Math.round(Math.sin(t / 220) * 2);
-  ticks(cx, cy, 27, 30, 135, 405, 12, C.d);
-  ['S1', '3', '5', '7', '9', '+20', '+40'].forEach((s, i) => { const a = (150 + i * 40) * Math.PI / 180; T(s, cx + 37 * Math.cos(a), cy + 37 * Math.sin(a) - 3, 5, C.d, 'center'); });
-  ring(cx, cy, 23, 7, 20, lvl(d), C.rx);
-  T(sunit(d), cx, cy - 8, 8, C.rx, 'center', 34); T(d + ' DBM', cx, cy + 3, 5, C.w, 'center', 34);
-  T('RSSI', cx, cy + 22, 5, C.d, 'center');
+  T(c.cs || c.id, X + 20, Y + 40, 26, C.rx, 'left', w - 40);
+  const lw = w - 108;
+  if (c.cs) T(c.name, X + 20, Y + 76, 12, C.w, 'left', lw); else T('NOT IN DATABASE', X + 20, Y + 78, 7, C.d, 'left', lw);
+  T(c.loc || 'LOCATION UNKNOWN', X + 20, Y + 98, 8, c.loc ? C.w : C.d, 'left', lw);
+  T('ID ' + c.id, X + 20, Y + 116, 8, C.p, 'left', lw);
+  const cx = X + w - 50, cy = Y + 112, d = c.rssi + Math.round(Math.sin(t / 220) * 2);
+  ticks(cx, cy, 31, 34, 135, 405, 10, C.d);
+  ring(cx, cy, 27, 6, 20, lvl(d), C.rx);
+  T(sunit(d), cx, cy - 9, 10, C.w, 'center', 36); T(d + ' DBM', cx, cy + 4, 5, C.d, 'center', 36);
+  T('SIGNAL', cx, cy + 25, 5, C.d, 'center');
+  for (let i = X + 18; i < X + w - 18; i += 4) rect(i, Y + 148, 2, 1, mix(C.rx, C.bg, .5));
+  T('TG', X + 20, Y + 160, 7, C.d, 'left');
+  T(ch.tg ? 'TG ' + ch.tg + ' ' + (ch.tgn || '') : ch.f.replace(/0+$/, '0'), X + w - 20, Y + 158, 9, C.w, 'right', w - 70);
+  T(ch.ts ? 'TS' + ch.ts + ' // CC' + ch.cc : '', X + w - 20, Y + 172, 6, C.d, 'right', w - 70);
   // its keys
   deep(X + 10, Y + 200, 98, 26, 7, [1, 0, 1, 0], C.a, 1.4, mix(C.pn, C.a, .14));
   T(st.held ? '[RELEASE]' : '[LOCK / HOLD]', X + 59, Y + 209, 8, C.a, 'center', 88);

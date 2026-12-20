@@ -886,6 +886,8 @@ static struct {
 	bool shown, held;	// the Incoming RX window
 	uint8_t pane;		// the dual watch side that heard it (0 A, 1 B), 0xFF none
 	uint32_t src, since, last;
+	int16_t dbm;		// the call's level, for the window's meter
+	bool live;
 	uint32_t closed;	// the call the window was closed on: it stays closed until that call ends
 	char call[24], name[32], loc[40], tg[40];
 } hp = { .cmd = true, .pane = 0xFF };
@@ -906,13 +908,54 @@ static void hud_circle(int cx, int cy, int r, color_t col)
 		gfx_pixel(cx + hu_cos(deg) * r / 255, cy + hu_sin(deg) * r / 255, col);
 }
 
+// Where the caller is, when the name the radio shows has no place in it: the ID database's entry for the ID, then
+// the talker alias ("QD9ABC Christopher W, Boston MA": the words after its comma)
+static void hud_pop_place(const radio_view_t *v, bool db)
+{
+#if CONFIG_DMR
+	static char tc[24], tn[32], tl[40];
+	static char text[DMR_IDDB_TEXT_MAX + 1];
+	if (db && !hp.loc[0] && dmr_iddb_lookup != NULL && dmr_iddb_lookup(hp.src, text, sizeof text) && text[0]) {
+		hud_split_caller(text, hp.src, tc, sizeof tc, tn, sizeof tn, tl, sizeof tl);
+		if (tl[0])
+			str_copy(hp.loc, sizeof hp.loc, tl);
+		if (!hp.name[0] && tn[0])
+			str_copy(hp.name, sizeof hp.name, tn);
+	}
+	if (!hp.loc[0] && v->dmr.alias[0]) {
+		static char head[RADIO_ALIAS_MAX + 1];
+		str_copy(head, sizeof head, v->dmr.alias);
+		char *c = strstr(head, " - ");
+		if (c != NULL) {
+			*c = 0;
+			c += 3;
+		} else if ((c = strchr(head, ',')) != NULL) {
+			*c++ = 0;
+		}
+		if (c != NULL) {
+			while (*c == ' ')
+				c++;
+			if (*c)
+				hud_upper(hp.loc, sizeof hp.loc, c);
+			if (!hp.name[0]) {
+				hud_split_caller(head, hp.src, tc, sizeof tc, tn, sizeof tn, tl, sizeof tl);
+				str_copy(hp.name, sizeof hp.name, tn);
+			}
+		}
+	}
+#else
+	(void)v;
+	(void)db;
+#endif
+}
+
 // Called by the radio screen's tick: opens, fills and closes the Incoming RX window. True: draw again
 bool hud_tick(const radio_view_t *v, uint32_t now_ms);
 bool hud_tick(const radio_view_t *v, uint32_t now_ms)
 {
 	if (!hud_active())
 		return false;
-	bool was = hp.shown, live = false;
+	bool was = hp.shown, live = false, redraw = false;
 	uint32_t src = 0;
 #if CONFIG_DMR
 	live = v->ch.mode == RADIO_MODE_DMR && v->state == RS_RX && v->dmr.active &&
@@ -941,9 +984,25 @@ bool hud_tick(const radio_view_t *v, uint32_t now_ms)
 				hp.since = now_ms;
 			hp.src = src;
 			hp.shown = true;
+			hud_pop_place(v, true);
+			redraw = true;
+		} else if (!hp.loc[0]) {
+			hud_pop_place(v, false);
+			redraw = hp.loc[0] != 0;
 		}
 		hp.last = now_ms;
+		int16_t dbm = v->rssi_dbm;
+#if CONFIG_DUAL_WATCH
+		if (hp.pane <= 1 && ui_st.dual.pane[hp.pane].rssi_dbm < 0)
+			dbm = ui_st.dual.pane[hp.pane].rssi_dbm;
+#endif
+		if (hp.shown && (dbm / 3 != hp.dbm / 3 || !hp.live))
+			redraw = true;	// draw the meter again
+		hp.dbm = dbm;
 	}
+	if (hp.shown && hp.live && !live)
+		redraw = true;
+	hp.live = live;
 	if (hp.shown && !hp.held &&
 	    (now_ms - hp.since > HUD_POP_MS || (!live && now_ms - hp.last > HUD_POP_LINGER))) {
 		hp.shown = false;
@@ -953,7 +1012,7 @@ bool hud_tick(const radio_view_t *v, uint32_t now_ms)
 		hp.shown = false;
 		hp.held = false;
 	}
-	return hp.shown != was;
+	return redraw || hp.shown != was;
 }
 
 // Long BACK (Home from anywhere) lands on the Command Center
@@ -1196,7 +1255,7 @@ static void hud_home_cmd(const radio_view_t *v, const ui_state_t *s)
 static void hud_popup(const ui_state_t *s)
 {
 	int w = gfx_width();
-	int x0 = HUD_PAD + 6, bw = w - 2 * x0, y0 = HUD_BODY_Y + 30, h = 178;
+	int x0 = HUD_PAD + 6, bw = w - 2 * x0, y0 = HUD_BODY_Y + 18, h = 212;
 	gfx_fill(x0 - 5, y0 - 5, bw + 10, h + 10, hc.bg);
 	hu_panel(x0, y0, bw, h, 14, HU_TL | HU_BR, hc.panel, hc.rx, 2);
 	hu_corner(x0 + bw - 5, y0, -1, 1, 22, hc.bright);
@@ -1207,16 +1266,28 @@ static void hud_popup(const ui_state_t *s)
 	if (hp.pane <= 1)
 		hu_tag(ix + iw - 22, cy - 8, 22, 16, hp.pane ? "B" : "A", hc.rx, 0, hc.ink);
 	hu_ruler(ix, y0 + 29, iw);
+	// the call sign across the top; name, location and ID on the left, the S-meter in the corner
 	hud_text(30, ix, y0 + 52, hp.call, hc.rx, HL, iw);
+	int mr = 30, mcx = ix + iw - mr - 2, mcy = y0 + 112;
+	int tw = iw - 2 * mr - 12;
 	bool id_only = hp.call[0] >= '0' && hp.call[0] <= '9' && !hp.name[0];
-	hud_text(18, ix, y0 + 80, id_only ? "NOT IN DATABASE" : hp.name, id_only ? hc.dim : hc.white, HL, iw);
-	hud_text(14, ix, y0 + 100, hp.loc, hc.dim, HL, iw);
-	static char up[48];
+	if (id_only)
+		hud_text(11, ix, y0 + 82, "NOT IN DATABASE", hc.dim, HL, tw);
+	else
+		hud_text(18, ix, y0 + 82, hp.name, hc.white, HL, tw);
+	hud_text(14, ix, y0 + 103, hp.loc[0] ? hp.loc : "LOCATION UNKNOWN", hp.loc[0] ? hc.white : hc.line, HL, tw);
+	static char idt[20], up[48];
+	sbuf_t b;
+	sb_init(&b, idt, sizeof idt);
+	sb_str(&b, "ID ");
+	sb_u32(&b, hp.src, 1);
+	hud_text(14, ix, y0 + 124, idt, hc.dim, HL, tw);
+	hu_signal(mcx, mcy, mr, 6, false, hp.live, hp.dbm, "", true);
 	hud_upper(up, sizeof up, hp.tg);
-	gfx_fill(ix, y0 + 114, iw, 1, hc.line);
-	int lw = hud_text(11, ix, y0 + 126, "TG", hc.dim, HL, 30) + 8;
-	hud_text(14, ix + iw, y0 + 126, up, hc.white, HR, iw - lw);
-	int bw2 = (iw - 6) / 2, by = y0 + h - 34;
+	gfx_fill(ix, y0 + 146, iw, 1, hc.line);
+	int lw = hud_text(11, ix, y0 + 159, "TG", hc.dim, HL, 30) + 8;
+	hud_text(14, ix + iw, y0 + 159, up, hc.white, HR, iw - lw);
+	int bw2 = (iw - 6) / 2, by = y0 + h - 36;
 	if (hp.held)
 		hu_tag(ix, by, bw2, 20, "HELD", hc.amber, 0, hc.ink);
 	else
