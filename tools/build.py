@@ -119,7 +119,7 @@ def main():
     prepare(tree, args.version)
     if args.prepare_only:
         return
-    run('make', '-j%d' % args.jobs, 'BOARD=' + args.board, 'all', cwd=tree)
+    run('make', '-j%d' % args.jobs, 'BOARD=' + args.board, 'all', 'stack-check', cwd=tree)
     package(tree, args.board, args.version, args.out.resolve())
 
 
