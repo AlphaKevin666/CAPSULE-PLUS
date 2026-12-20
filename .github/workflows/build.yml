@@ -2,7 +2,9 @@
 # Copyright (c) 2026 Capsule+ (W5ADH)
 # Builds the Capsule+ test image for the DM-32UV on every push (tools/build.py), in the public C-SKY compiler image.
 # The image, its manifest, SHA256SUMS and the license texts are the run's artifact ("capsule-plus-dm32"): download it
-# from the run's page. Nothing is published as a release.
+# from the run's page. A push publishes nothing. Run it by hand (Actions > Build > Run workflow) with a version and
+# "Publish a release" ticked to publish CapsulePlus_v<version>: the Capsule+ Flasher installs the newest one within
+# 30 minutes.
 name: Build
 
 on:
@@ -11,8 +13,15 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version shown on the radio (default: dev, a test build)"
+        description: "Version shown on the radio, e.g. 0.1 (default: dev, a test build)"
         required: false
+      release:
+        description: "Publish a release (CapsulePlus_v<version>) for the flasher"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
 
 jobs:
   dm32:
@@ -34,3 +43,25 @@ jobs:
           name: capsule-plus-dm32
           path: dist/
           if-no-files-found: error
+
+  release:
+    needs: dm32
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.release == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: capsule-plus-dm32
+          path: dist
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ github.event.inputs.version }}
+        run: |
+          set -eu
+          echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+(\.[0-9]+)?$' || { echo "a release needs a version number like 0.1, not '$VERSION'"; exit 1; }
+          TAG="CapsulePlus_v$VERSION"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then echo "$TAG already exists: use a new number"; exit 1; fi
+          (cd dist && sha256sum -c SHA256SUMS)
+          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Capsule+ v$VERSION" \
+            --notes "Capsule+ v$VERSION for the Baofeng DM-32UV. Install it with the Capsule+ Flasher. The image holds no AMBE codec: the radio keeps its own."
