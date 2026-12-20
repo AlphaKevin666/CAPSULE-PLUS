@@ -501,6 +501,45 @@ static void hud_bar(const ui_state_t *s, const char *left, const char *mid, cons
 		hud_text(11, (14 + lw + w - 17 - rw) / 2, cy, mid, hc.dim, HC, w - 31 - lw - rw - 12);
 }
 
+// A screen's title band: a chevron, the name, and a note on the right (NULL: none). Returns the y below it
+static int hud_title(int y, const char *name, const char *right, color_t rcol)
+{
+	int w = gfx_width(), x0 = HUD_PAD, bw = w - 2 * HUD_PAD;
+	hu_panel(x0, y, bw, 24, 8, HU_TL | HU_BR, hc.panel, hc.prim, 1);
+	hu_chev(x0 + 7, y + 10, 10, hc.prim);
+	int rw = right != NULL && right[0] ? hud_text(11, x0 + bw - 12, y + 11, right, rcol, HR, 90) + 8 : 0;
+	hud_text(11, x0 + 22, y + 11, name, hc.white, HL, bw - 34 - rw);
+	return y + 27;
+}
+
+// Two bracketed soft keys, the left amber and the right cyan (a toast takes the bar as in hud_bar)
+static void hud_keys(const ui_state_t *s, const char *left, const char *right)
+{
+	if (s->toast != NULL) {
+		hud_bar(s, "", NULL, "");
+		return;
+	}
+	ui_hint_draws++;
+	int w = gfx_width(), y = HUD_BAR_Y, kw = (w - 2 * HUD_PAD - 30) / 2, cy = y + HUD_BAR_H / 2 - 2;
+	static char t[24];
+	const char *word[2] = { left, right };
+	for (int k = 0; k < 2; k++) {
+		color_t c = k ? hc.prim : hc.amber;
+		int x = k ? w - HUD_PAD - kw - 3 : HUD_PAD;
+		if (!word[k][0])
+			continue;
+		hu_panel(x, y, kw + 3, HUD_BAR_H, 8, k ? HU_TR | HU_BL : HU_TL | HU_BR, hc.panel, c, 1);
+		sbuf_t b;
+		sb_init(&b, t, sizeof t);
+		bool tight = strlen(word[k]) > 4;	// "[CLOSE]" stays at the full size where "[ CLOSE ]" would shrink
+		sb_str(&b, tight ? "[" : "[ ");
+		sb_str(&b, word[k]);
+		sb_str(&b, tight ? "]" : " ]");
+		hud_text(14, x + kw / 2, cy, t, c, HC, kw - 8);
+	}
+}
+
+
 // ---- Home -----------------------------------------------------------------------------------------------------------
 
 // A database or contact text "CALL NAME CITY STATE COUNTRY" split: the call sign (or the whole text, or the ID), the
@@ -786,7 +825,7 @@ static void hud_home_single(const radio_view_t *v, const ui_state_t *s)
 	int mr = ((bh - 4) < (rw - 3) ? (bh - 4) : (rw - 3)) / 2 - 9;
 	hu_signal(rx0 + (rw - 3) / 2, by + (bh - 4) / 2 + 1, mr, 7, tx, rxing, v->rssi_dbm, pn, true);
 
-	hud_bar(s, "MENU", "", "A/B");
+	hud_keys(s, "MENU", "A/B");
 	ui_draw_banner(s);
 }
 
@@ -870,7 +909,7 @@ static void hud_home_dual(const radio_view_t *v, const ui_state_t *s)
 	hud_strip(v, s);
 	hud_dual_pane(v, s, 0, top, ph);
 	hud_dual_pane(v, s, 1, top + ph, ph);
-	hud_bar(s, "MENU", "*QUICK", "A/B");
+	hud_keys(s, "MENU", "A/B");
 	ui_draw_banner(s);
 }
 #endif
@@ -1013,32 +1052,6 @@ static bool hud_scope_key(const input_event_t *ev)
 	}
 }
 
-
-// Two bracketed soft keys, the left amber and the right cyan (a toast takes the bar as in hud_bar)
-static void hud_keys(const ui_state_t *s, const char *left, const char *right)
-{
-	if (s->toast != NULL) {
-		hud_bar(s, "", NULL, "");
-		return;
-	}
-	ui_hint_draws++;
-	int w = gfx_width(), y = HUD_BAR_Y, kw = (w - 2 * HUD_PAD - 30) / 2, cy = y + HUD_BAR_H / 2 - 2;
-	static char t[24];
-	const char *word[2] = { left, right };
-	for (int k = 0; k < 2; k++) {
-		color_t c = k ? hc.prim : hc.amber;
-		int x = k ? w - HUD_PAD - kw - 3 : HUD_PAD;
-		hu_panel(x, y, kw + 3, HUD_BAR_H, 8, k ? HU_TR | HU_BL : HU_TL | HU_BR, hc.panel, c, 1);
-		if (!word[k][0])
-			continue;
-		sbuf_t b;
-		sb_init(&b, t, sizeof t);
-		sb_str(&b, "[ ");
-		sb_str(&b, word[k]);
-		sb_str(&b, " ]");
-		hud_text(14, x + kw / 2, cy, t, c, HC, kw - 8);
-	}
-}
 
 static int hud_scope_y(int d, int gy, int gh)
 {
@@ -1476,13 +1489,9 @@ static void hud_home_cmd(const radio_view_t *v, const ui_state_t *s)
 	gfx_clear(hc.bg);
 	hud_strip(v, s);
 
-	// the title line
-	hu_chev(x0 + 2, y + 8, 10, hc.amber);
-	hud_text(11, x0 + 20, y + 8, "COMMAND CENTER", hc.amber, HL, bw - 44);
-	// the status lamp: green ready, amber scanning
-	hu_fill(x0 + bw - 18, y + 3, 12, 10, 3, HU_TR | HU_BL, s->scanning ? hc.amber : hc.rx);
-	hu_ruler(x0, y + 18, bw - 3);
-	y += 22;
+	// the title band: ready (green) or scanning (amber)
+	y = hud_title(y - 2, "COMMAND CENTER", NULL, 0);
+	hu_fill(x0 + bw - 24, y - 21, 12, 10, 3, HU_TR | HU_BL, s->scanning ? hc.amber : hc.rx);	// ready / scanning
 
 	// the two channels
 	hud_cmd_channel(v, s, 0, x0, y, half + 1, 64);
@@ -1528,7 +1537,7 @@ static void hud_home_cmd(const radio_view_t *v, const ui_state_t *s)
 	hud_cmd_key(x0 + half - 1, y, bw - half + 1, kh, '2', "SCAN", s->scanning ? "ON" : "START", true);
 	hud_cmd_key(x0, y + kh, half + 1, kh, '3', "SAT TRK", "SOON", false);
 	hud_cmd_key(x0 + half - 1, y + kh, bw - half + 1, kh, '4', "SCOPE", "1.2 MHZ", true);
-	hud_bar(s, "MENU", "", "*QUICK");
+	hud_keys(s, "MENU", "");
 }
 
 // ---- the Incoming RX window ---------------------------------------------------------------------------------------
@@ -1574,7 +1583,7 @@ static void hud_popup(const ui_state_t *s)
 	else
 		hu_tag(ix, by, bw2, 20, "HOLD", 0, hc.amber, hc.amber);
 	hu_tag(ix + bw2 + 6, by, bw2, 20, "DISMISS", 0, hc.dim, hc.dim);
-	hud_bar(s, hp.held ? "FREE" : "HOLD", "", "CLOSE");
+	hud_keys(s, hp.held ? "FREE" : "HOLD", "CLOSE");
 }
 
 static bool hud_home(const radio_view_t *v, const ui_state_t *s)
@@ -1697,11 +1706,20 @@ static bool hud_list(const radio_view_t *v, const ui_state_t *s, const ui_list_t
 		return false;	// text pages and search results keep their own layout
 	int w = gfx_width();
 	int top = HUD_BODY_Y + 2, bot = HUD_BAR_Y - 2;
+	gfx_clear(hc.bg);
+	hud_strip(v, s);
+	// the list's name in a title band (the main menu's too)
+	const char *title = l->name != NULL ? l->name : l->prefix;
+	if ((title == NULL || !title[0]) && ui_frame()->scr == SCR_HUB)
+		title = "MAIN MENU";
+	static char tt[40];
+	if (title != NULL && title[0]) {
+		hud_upper(tt, sizeof tt, title);
+		top = hud_title(HUD_BODY_Y, tt, NULL, 0);
+	}
 	int rowh = 48, rows = (bot - top) / rowh;
 	if (rows < 1)
 		rows = 1;
-	gfx_clear(hc.bg);
-	hud_strip(v, s);
 	uint16_t first = l->top != NULL ? *l->top : 0;
 	if (l->focus < first)
 		first = l->focus;
@@ -1764,12 +1782,7 @@ static bool hud_list(const radio_view_t *v, const ui_state_t *s, const ui_list_t
 		if (focus)
 			hu_chev(right - 14, y + 31, 8, hc.ink);
 	}
-	const char *title = l->name != NULL ? l->name : l->prefix;
-	static char tt[40];
-	tt[0] = 0;
-	if (title != NULL)
-		hud_upper(tt, sizeof tt, title);
-	hud_bar(s, "OK", tt, "BACK");
+	hud_keys(s, "OK", "BACK");
 	ui_draw_banner(s);
 	return true;
 }
@@ -1836,10 +1849,7 @@ static bool hud_quick(const radio_view_t *v, const ui_state_t *s)
 	int y = HUD_BODY_Y + 2, bot = HUD_BAR_Y - 2;
 	gfx_clear(hc.bg);
 	hud_strip(v, s);
-	hu_chev(x0 + 2, y + 8, 10, hc.amber);
-	hud_text(11, x0 + 20, y + 8, "QUICK HUD", hc.amber, HL, bw - 30);
-	hu_ruler(x0, y + 18, bw - 3);
-	y += 22;
+	y = hud_title(y - 2, "QUICK HUD", NULL, 0);
 	// the mode tile and the power tile go on top
 	int mode = -1, power = -1;
 	for (int i = 0; i < UI_QUICK_TILES; i++) {
@@ -1868,7 +1878,7 @@ static bool hud_quick(const radio_view_t *v, const ui_state_t *s)
 		hud_quick_cell(i, cx, cy, n % 2 ? bw - half + 1 : half + 1, ch, v, s, false);
 		n++;
 	}
-	hud_bar(s, "OK", "QUICK", "BACK");
+	hud_keys(s, "OK", "BACK");
 	ui_draw_banner(s);
 	return true;
 }
