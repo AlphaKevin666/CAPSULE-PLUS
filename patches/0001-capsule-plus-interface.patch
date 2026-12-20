@@ -491,7 +491,7 @@ index 16ac72e..fb8ca64 100644
 +// Capsule+
 +#include "hud_ui.inc"
 diff --git a/tests/host/sim/ui_sim.c b/tests/host/sim/ui_sim.c
-index e8783fb..aba1a7f 100644
+index e8783fb..dbc80ca 100644
 --- a/tests/host/sim/ui_sim.c
 +++ b/tests/host/sim/ui_sim.c
 @@ -1,5 +1,6 @@
@@ -501,11 +501,38 @@ index e8783fb..aba1a7f 100644
  // The UI host simulator (ui_sim.h). Everything core/ui needs from the firmware is simulated here: the board
  // descriptor, hal_millis, the radio core (radio_get_view / radio_req_*), the codeplug, the host link and the
  // services other packages own (ui_svc.h; the settings store is the weak one from ui_svc_stub.c).
-@@ -1445,6 +1446,38 @@ void radio_req_vfo_set(uint32_t hz)
+@@ -1445,6 +1446,51 @@ void radio_req_vfo_set(uint32_t hz)
  	view.ch.tx_hz = vfo_tx_hz;
  	changed();
  }
-+// Capsule+ band scope: a finished pass at once, three signals at fixed places in the span
++// Capsule+ band scope: a finished pass at once, three signals at fixed places in the span; while it is on, the
++// tick below makes another pass every 1.2 s (the radio's sweep time), the noise a little different each time
++static void sim_scope_pass(void)
++{
++	radio_scope_view_t *sc = &view.scope;
++	uint32_t lo_hz = sc->lo_hz, step_hz = sc->step_hz;
++	uint32_t sig[3] = { lo_hz + step_hz * 30u, lo_hz + step_hz * 14u, lo_hz + step_hz * 40u };
++	static const int lvl[3] = { -62, -84, -97 };
++	sc->sweep++;
++	for (int i = 0; i < sc->n; i++) {
++		uint32_t hz = lo_hz + (uint32_t)i * step_hz;
++		uint32_t r = (hz / 1000u) * 2654435761u ^ sc->sweep * 2246822519u;
++		r ^= r >> 15;
++		r *= 2246822519u;
++		r ^= r >> 13;
++		int d = -122 + (int)(r % 10u);
++		for (int k = 0; k < 3; k++) {
++			uint32_t off = hz > sig[k] ? hz - sig[k] : sig[k] - hz;
++			int e = off < step_hz / 2 + 1 ? lvl[k] : off < step_hz * 3 / 2 ? lvl[k] - 14 : -200;
++			e += (int)((sc->sweep + (uint32_t)k) % 4u) - 2;
++			if (e > d)
++				d = e;
++		}
++		sc->dbm[i] = (int8_t)d;
++	}
++	changed();
++}
++
 +void radio_req_scope(uint32_t lo_hz, uint32_t step_hz, uint8_t n, uint32_t tune_hz)
 +{
 +	radio_scope_view_t *sc = &view.scope;
@@ -516,27 +543,25 @@ index e8783fb..aba1a7f 100644
 +		changed();
 +		return;
 +	}
-+	uint32_t sig[3] = { lo_hz + step_hz * 30u, lo_hz + step_hz * 14u, lo_hz + step_hz * 40u };
-+	static const int lvl[3] = { -62, -84, -97 };
 +	sc->lo_hz = lo_hz;
 +	sc->step_hz = step_hz;
 +	sc->n = n > RADIO_SCOPE_BINS ? RADIO_SCOPE_BINS : n;
 +	sc->pos = (uint8_t)(sc->n / 3);
 +	sc->on = true;
-+	sc->sweep++;
-+	for (int i = 0; i < sc->n; i++) {
-+		uint32_t hz = lo_hz + (uint32_t)i * step_hz;
-+		int d = -121 + (int)((hz / 7919u) % 6u);
-+		for (int k = 0; k < 3; k++) {
-+			uint32_t off = hz > sig[k] ? hz - sig[k] : sig[k] - hz;
-+			int e = off < step_hz / 2 + 1 ? lvl[k] : off < step_hz * 3 / 2 ? lvl[k] - 14 : -200;
-+			if (e > d)
-+				d = e;
-+		}
-+		sc->dbm[i] = (int8_t)d;
-+	}
-+	changed();
++	sim_scope_pass();
 +}
  void radio_req_vfo_tx(uint32_t hz)
  {
  	if (!view.vfo || sim_tx_band(hz ? hz : vfo_rx_hz) < 0)
+@@ -2305,6 +2351,11 @@ static void step(void)
+ 		strcpy(ev.name, contact_name(check_id, false));
+ 		ui_notify(&ev);
+ 	}
++	static uint32_t scope_ms;
++	if (view.scope.on && now_ms - scope_ms >= 1200) {
++		scope_ms = now_ms;
++		sim_scope_pass();
++	}
+ 	view.hotspot = hotspot_on;
+ 	if (ui_app_tick(&view, now_ms))
+ 		ui_app_draw();

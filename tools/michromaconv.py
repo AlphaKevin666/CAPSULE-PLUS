@@ -8,8 +8,8 @@
 import sys
 from PIL import Image, ImageDraw, ImageFont
 
-# (em size, extra weight in pixels, characters held: None all). Capitals, digits and punctuation only (0x20..0x5A): lower case draws as capitals
-LAST = 0x5A
+# (em size, extra weight in pixels, characters held: None all). Capitals, digits and punctuation only (0x20..0x5D): lower case draws as capitals
+LAST = 0x5D
 # the largest face holds only what a call sign or a DMR ID is written with
 CALL = set(' 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ/-.')
 FACES = ((11, 0, None), (14, 1, None), (18, 1, None), (24, 2, None), (30, 2, CALL))
@@ -49,7 +49,7 @@ def main():
 	print('// SPDX-License-Identifier: OFL-1.1')
 	print('// Michroma, Copyright 2011 Vernon Adams (https://github.com/googlefonts/michroma-font),')
 	print('// SIL Open Font License 1.1 (LICENSES/OFL-1.1.txt). Converted by Capsule+ tools/michromaconv.py. Generated: do not edit.')
-	print('// Per size: glyph records (advance, left bearing, width, height, top, offset into the bits) for 0x20..0x5A,')
+	print('// Per size: glyph records (advance, left bearing, width, height, top, offset into the bits) for 0x20..0x5D,')
 	print('// then 2-bit rows (coverage 0..3, MSB left) of (w * 2 + 7) / 8 bytes.')
 	infos = []
 	total = 0

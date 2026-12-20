@@ -19,6 +19,7 @@ static struct {
 	color_t bg, panel, band, deep, wall, wall_dim, black;	// the screen and the panels' faces and depth
 	color_t prim, bright, dim, line, white;			// cyan, its highlight, secondary text, rules, main text
 	color_t rx, tx, amber, ink;				// a call, a transmission, warnings, text on a fill
+	color_t rxd;						// a dark green: the band scope's filled trace
 } hc;
 
 static bool hud_active(void)
@@ -45,6 +46,7 @@ static void hud_palette(void)
 	hc.rx = RGB565(76, 255, 138);
 	hc.tx = RGB565(255, 77, 94);
 	hc.amber = RGB565(255, 164, 28);
+	hc.rxd = RGB565(14, 52, 34);
 	hc.ink = hc.bg;
 	// the stock screens this interface falls back to, in the same colors
 	ui_col.bg = hc.bg;
@@ -955,7 +957,7 @@ static void hud_mhz(char *out, size_t n, uint32_t hz, bool unit)
 	sb_init(&b, out, n);
 	sb_u32(&b, hz / 1000000u, 1);
 	sb_chr(&b, '.');
-	if (unit || hz % 1000u)
+	if (hz % 1000u)
 		sb_u32(&b, hz % 1000000u / 100u, 4);
 	else
 		sb_u32(&b, hz % 1000000u / 1000u, 3);
@@ -1011,9 +1013,43 @@ static bool hud_scope_key(const input_event_t *ev)
 	}
 }
 
+
+// Two bracketed soft keys, the left amber and the right cyan (a toast takes the bar as in hud_bar)
+static void hud_keys(const ui_state_t *s, const char *left, const char *right)
+{
+	if (s->toast != NULL) {
+		hud_bar(s, "", NULL, "");
+		return;
+	}
+	ui_hint_draws++;
+	int w = gfx_width(), y = HUD_BAR_Y, kw = (w - 2 * HUD_PAD - 30) / 2, cy = y + HUD_BAR_H / 2 - 2;
+	static char t[24];
+	const char *word[2] = { left, right };
+	for (int k = 0; k < 2; k++) {
+		color_t c = k ? hc.prim : hc.amber;
+		int x = k ? w - HUD_PAD - kw - 3 : HUD_PAD;
+		hu_panel(x, y, kw + 3, HUD_BAR_H, 8, k ? HU_TR | HU_BL : HU_TL | HU_BR, hc.panel, c, 1);
+		if (!word[k][0])
+			continue;
+		sbuf_t b;
+		sb_init(&b, t, sizeof t);
+		sb_str(&b, "[ ");
+		sb_str(&b, word[k]);
+		sb_str(&b, " ]");
+		hud_text(14, x + kw / 2, cy, t, c, HC, kw - 8);
+	}
+}
+
+static int hud_scope_y(int d, int gy, int gh)
+{
+	// -40 dBm at the top, -120 at the bottom
+	int y = gy + (-40 - d) * gh / 80;
+	return y < gy ? gy : y > gy + gh - 1 ? gy + gh - 1 : y;
+}
+
 static color_t hud_fall_col(int8_t d)
 {
-	return d <= -118 ? hc.panel : d < -105 ? hc.line : d < -92 ? hc.dim : d < -80 ? hc.prim : d < -68 ? hc.bright : hc.amber;
+	return d < -114 ? 0 : d < -102 ? hc.wall : d < -88 ? hc.dim : d < -72 ? hc.prim : hc.amber;
 }
 
 static void hud_scope_draw(void)
@@ -1022,14 +1058,17 @@ static void hud_scope_draw(void)
 	const ui_state_t *s = &ui_st;
 	const radio_scope_view_t *sc = &v->scope;
 	int w = gfx_width();
-	int x0 = HUD_PAD, bw = w - 2 * HUD_PAD, y = HUD_BODY_Y + 2;
+	int x0 = HUD_PAD, bw = w - 2 * HUD_PAD, y = HUD_BODY_Y;
 	static char t1[24], t2[24];
+	sbuf_t b;
 	gfx_clear(hc.bg);
 	hud_strip(v, s);
-	hu_chev(x0 + 2, y + 8, 10, hc.amber);
-	hud_text(11, x0 + 20, y + 8, "BAND SCOPE", hc.amber, HL, bw - 110);
+
+	// the title band: BAND SCOPE // FFT, the span on the right
+	hu_panel(x0, y, bw, 24, 8, HU_TL | HU_BR, hc.panel, hc.prim, 1);
+	hu_chev(x0 + 7, y + 10, 10, hc.prim);
+	int tw = hud_text(11, x0 + 22, y + 11, "BAND SCOPE", hc.white, HL, 110);
 	uint32_t span = hud_spans[hsc.span];
-	sbuf_t b;
 	sb_init(&b, t1, sizeof t1);
 	if (span >= 1000000u) {
 		sb_u32(&b, span / 1000000u, 1);
@@ -1040,11 +1079,10 @@ static void hud_scope_draw(void)
 		sb_u32(&b, span / 1000u, 1);
 		sb_str(&b, " KHZ");
 	}
-	int sw2 = hud_text(11, x0 + bw - 16, y + 8, t1, hc.white, HR, 80);
-	hud_text(11, x0 + bw - 4, y + 8, "3", hc.dim, HR, 10);
-	hud_text(11, x0 + bw - 22 - sw2, y + 8, "1", hc.dim, HR, 10);
-	hu_ruler(x0, y + 18, bw - 3);
-	y += 22;
+	int rw = hud_text(11, x0 + bw - 12, y + 11, t1, hc.prim, HR, 74);
+	if (bw - 12 - rw - 8 - (28 + tw) >= 40)
+		hud_text(11, x0 + 28 + tw, y + 11, "// FFT", hc.dim, HL, bw - 12 - rw - 8 - (28 + tw));
+	y += 27;
 
 	// the waterfall takes a pass each time the sweep comes round
 	if (sc->on && sc->sweep != hsc.sweep) {
@@ -1055,78 +1093,94 @@ static void hud_scope_draw(void)
 			hsc.rows++;
 	}
 
-	// the spectrum
-	int ph = 152;
+	// the spectrum: a grid, the trace with its area filled, the peak's marker
+	int ph = 150;
 	hu_panel(x0, y, bw, ph, 9, HU_TL | HU_BR, hc.panel, hc.dim, 1);
+	int gx = x0 + 12, gw = bw - 27, gy = y + 9, gh = 84;
+	gfx_fill(gx, gy, gw, gh, hc.deep);
+	for (int i = 0; i <= 4; i++)
+		gfx_fill(gx, gy + i * gh / 4, gw, 1, hc.band);
+	for (int i = 0; i <= 8; i++)
+		gfx_fill(gx + i * (gw - 1) / 8, gy, 1, gh, hc.band);
 	int n = sc->n ? sc->n : RADIO_SCOPE_BINS;
-	int cw = (bw - 58) / n, gw = cw * n;
-	int gx = x0 + 44, gy = y + 10, gh = 80;
-	static const int8_t marks[] = { -50, -70, -90, -110 };
+	int prev = -1;
+	for (int x = 0; x < gw; x++) {
+		// the level at this column, between the two nearest steps
+		int f = x * (n - 1) * 16 / (gw - 1), i = f / 16, fr = f % 16;
+		int8_t a = sc->dbm[i], c = sc->dbm[i + 1 < n ? i + 1 : i];
+		if (a <= -128 || c <= -128) {
+			prev = -1;
+			continue;
+		}
+		int d = (a * (16 - fr) + c * fr) / 16;
+		int ty = hud_scope_y(d, gy, gh);
+		gfx_fill(gx + x, ty + 1, 1, gy + gh - ty - 1, hc.rxd);
+		int top = prev < 0 ? ty : prev < ty ? prev : ty, bot = prev < 0 ? ty : prev > ty ? prev : ty;
+		gfx_fill(gx + x, top, 1, bot - top + 2, hc.rx);
+		prev = ty;
+	}
+	static const int8_t marks[] = { -40, -60, -80, -100 };
 	for (unsigned i = 0; i < sizeof marks; i++) {
-		int ly = gy + (int)(-50 - marks[i]) * gh / 70;
-		for (int x = gx; x < gx + gw; x += 4)
-			gfx_fill(x, ly, 2, 1, hc.line);
 		sb_init(&b, t2, sizeof t2);
 		sb_chr(&b, '-');
 		sb_u32(&b, (uint32_t)-marks[i], 1);
-		hud_text(11, gx - 4, ly, t2, hc.dim, HR, 40);
+		hud_text(11, gx + 2, gy + 6 + (int)i * gh / 4, t2, hc.dim, HL, 40);
 	}
 	int pk = hud_scope_peak(sc);
-	for (int i = 0; i < sc->n; i++) {
-		int8_t d = sc->dbm[i];
-		if (d <= -128)
-			continue;
-		int hgt = (d + 120) * gh / 70;
-		hgt = hgt < 1 ? 1 : hgt > gh ? gh : hgt;
-		gfx_fill(gx + i * cw, gy + gh - hgt, cw - 1, hgt, i == pk ? hc.amber : hc.rx);
+	if (pk >= 0 && sc->on) {
+		int mx = gx + pk * (gw - 1) / (n - 1);
+		gfx_fill(mx, gy, 2, gh, hc.amber);
+		for (int k = 0; k < 6; k++)
+			gfx_fill(mx - 5 + k, gy - 6 + k, 12 - 2 * k, 1, hc.amber);
 	}
-	gfx_fill(gx, gy + gh, gw, 1, hc.dim);
 	if (sc->on)
-		gfx_fill(gx + sc->pos * cw, gy + gh + 1, cw - 1, 2, hc.white);	// where the receiver is now
-	if (pk >= 0) {
-		int mx = gx + pk * cw + cw / 2;
-		for (int k = 0; k < 5; k++)
-			gfx_fill(mx - 4 + k, gy - 6 + k, 9 - 2 * k, 1, hc.amber);
-	}
-	int fy = gy + gh + 5;
+		gfx_fill(gx + sc->pos * (gw - 1) / (n - 1), gy + gh, 2, 2, hc.white);	// where the receiver is now
+
+	// the waterfall, newest pass on top
+	int fy = gy + gh + 5, fh = HUD_SCOPE_FALL * 2;
+	gfx_fill(gx, fy, gw, fh, hc.band);
+	int cw = (gw + n - 1) / n;
 	for (int r = 0; r < hsc.rows; r++)
-		for (int i = 0; i < n; i++)
-			if (hsc.fall[r][i] > -118)
-				gfx_fill(gx + i * cw, fy + r * 2, cw, 2, hud_fall_col(hsc.fall[r][i]));
-	int ly = fy + HUD_SCOPE_FALL * 2 + 8;
+		for (int i = 0; i < n; i++) {
+			color_t c = hud_fall_col(hsc.fall[r][i]);
+			if (c)	// the noise as specks, signals as whole cells
+				gfx_fill(gx + i * gw / n, fy + r * 2, c == hc.wall ? 2 : cw, 2, c);
+		}
+	int ly = fy + fh + 9;
 	uint32_t lo = sc->lo_hz, step = sc->step_hz;
 	hud_mhz(t2, sizeof t2, lo, false);
-	hud_text(11, x0 + 8, ly, t2, hc.dim, HL, 76);
+	hud_text(11, gx, ly, t2, hc.dim, HL, 70);
+	hud_mhz(t2, sizeof t2, lo + step * (uint32_t)(n / 2), false);
+	hud_text(11, gx + gw / 2, ly, t2, hc.dim, HC, 70);
 	hud_mhz(t2, sizeof t2, lo + step * (uint32_t)(n - 1), false);
-	hud_text(11, x0 + bw - 12, ly, t2, hc.dim, HR, 76);
-	gfx_fill(gx + (n / 2) * cw + cw / 2, ly - 5, 1, 10, hc.white);	// the centre
-	y += ph + 2;
+	hud_text(11, gx + gw, ly, t2, hc.dim, HR, 70);
+	y += ph + 4;
 
 	// the peak
-	int bh = HUD_BAR_Y - 2 - y;
-	hu_panel(x0, y, bw, bh, 9, HU_TR | HU_BL, hc.panel, hc.prim, 1);
-	int ix = x0 + 10, iw = bw - 22;
+	int bh = HUD_BAR_Y - 3 - y;
+	hu_panel(x0, y, bw, bh, 9, HU_TR | HU_BL, hc.panel, hc.prim, 2);
+	int ix = x0 + 10, iw = bw - 24;
 	if (!sc->on) {
-		hud_text(14, ix, y + 18, "PAUSED", hc.amber, HL, iw);
-		hud_text(11, ix, y + bh - 16, "OK: SWEEP AGAIN", hc.dim, HL, iw);
+		hud_text(18, ix, y + 17, "PAUSED", hc.amber, HL, iw);
+		hud_text(14, ix, y + bh - 16, "OK: SWEEP AGAIN", hc.dim, HL, iw);
 	} else if (pk >= 0) {
-		hud_text(11, ix, y + 18, "PK", hc.amber, HL, 24);
-		hud_mhz(t2, sizeof t2, lo + (uint32_t)pk * step, true);
-		hud_text(18, ix + 28, y + 18, t2, hc.amber, HL, iw - 28);
+		int kw = hud_text(14, ix, y + 18, "PK", hc.amber, HL, 30) + 8;
+		hud_mhz(t2, sizeof t2, lo + (uint32_t)pk * step, false);
+		int fw = hud_text(18, ix + kw, y + 18, t2, hc.amber, HL, iw - kw - 76);
+		hud_text(11, ix + kw + fw + 4, y + 20, "MHZ", hc.amber, HL, 40);
 		int8_t d = sc->dbm[pk];
+		int lv = hu_level(d) * 6 / 20, sw = 3;
+		for (int k = 0; k < 6; k++)
+			gfx_fill(ix + iw - 6 * (sw + 2) + 2 + k * (sw + 2), y + 14, sw, 8, k < lv ? hc.prim : hc.line);
 		sb_init(&b, t1, sizeof t1);
-		sb_str(&b, "LVL ");
-		sb_chr(&b, '-');
+		sb_str(&b, "LVL -");
 		sb_u32(&b, (uint32_t)-d, 1);
-		sb_str(&b, " DBM");
-		hud_text(14, ix, y + bh - 15, t1, hc.rx, HL, iw - 70);
-		int lv = hu_level(d) / 2, sw = 5;
-		for (int k = 0; k < 10; k++)
-			gfx_fill(ix + iw - 10 * (sw + 2) + k * (sw + 2), y + bh - 20, sw, 8, k < lv ? hc.prim : hc.line);
+		sb_str(&b, " DBM // FM");
+		hud_text(11, ix, y + bh - 17, t1, hc.rx, HL, iw);
 	} else {
 		hud_text(14, ix, y + bh / 2, "SWEEPING", hc.dim, HL, iw);
 	}
-	hud_bar(s, sc->on ? "TUNE" : "SWEEP", "", "BACK");
+	hud_keys(s, sc->on ? "TUNE" : "SWEEP", "BACK");
 	ui_draw_banner(s);
 }
 
