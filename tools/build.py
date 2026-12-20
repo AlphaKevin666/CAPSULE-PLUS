@@ -48,7 +48,7 @@ def lock():
     return values['url'], values['commit']
 
 
-def prepare(tree, version):
+def prepare(tree, version, board):
     url, pin = lock()
     if not (tree / '.git').exists():
         tree.mkdir(parents=True, exist_ok=True)
@@ -70,7 +70,11 @@ def prepare(tree, version):
     hdr = tree / 'core/ui/capsule_plus_version.h'
     hdr.write_text(hdr.read_text().replace('#define CAPSULE_PLUS_VERSION "dev"',
                                            '#define CAPSULE_PLUS_VERSION "%s"' % version))
-    run('git', 'submodule', 'update', '--init', '--depth=1', 'third_party/FreeRTOS-Kernel', cwd=tree)
+    mods = ['third_party/FreeRTOS-Kernel']
+    if board != 'dm32':		# the TYT radios are STM32F4 with TinyUSB
+        mods += ['third_party/stm32f4xx-hal-driver', 'third_party/cmsis-device-f4', 'third_party/cmsis-core',
+                 'third_party/tinyusb']
+    run('git', 'submodule', 'update', '--init', '--depth=1', *mods, cwd=tree)
 
 
 # The images a release carries: the main one (English) and the Spanish one (src/config/variants/es.mk)
@@ -126,7 +130,7 @@ def main():
     if not re.fullmatch(r'dev|[0-9]+\.[0-9]+(\.[0-9]+)?(-[a-z0-9]+)?', args.version):
         ap.error('--version: a release number like 0.1 or 0.1.2')
     tree = args.tree.resolve()
-    prepare(tree, args.version)
+    prepare(tree, args.version, args.board)
     if args.prepare_only:
         return
     dist, sums = args.out.resolve(), []
