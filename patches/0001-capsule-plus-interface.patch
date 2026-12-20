@@ -1854,7 +1854,7 @@ index ad6467c..d6b5181 100644
  	uint32_t end = 0;
  	for (unsigned i = 0; i < sizeof(ends) / sizeof(ends[0]); i++) {
 diff --git a/tests/host/sim/ui_sim.c b/tests/host/sim/ui_sim.c
-index e8783fb..b4e659f 100644
+index e8783fb..7bb9a02 100644
 --- a/tests/host/sim/ui_sim.c
 +++ b/tests/host/sim/ui_sim.c
 @@ -1,5 +1,6 @@
@@ -2096,3 +2096,20 @@ index e8783fb..b4e659f 100644
  	view.hotspot = hotspot_on;
  	if (ui_app_tick(&view, now_ms))
  		ui_app_draw();
+@@ -3244,12 +3463,16 @@ static bool run_token(char *t, char *err, size_t len)
+ 		return true;
+ 	}
+ 	if (strcmp(t, "splash") == 0) {		// the boot screen (last in a script: nothing redraws over it)
++		if (getenv("SIM_BOARD_NAME") != NULL)	// Capsule+: the radio's name for the website's pictures
++			board.name = getenv("SIM_BOARD_NAME");
+ 		if (arg != NULL && strcmp(arg, "loader") == 0) {	// the stub entry's (stub_entry.c show_banner)
+ 			ui_draw_splash(board.name, "a1b2c3d4", tr(STUB_ENTRY_LINE1), tr(STUB_ENTRY_LINE2));
+ 			return true;
+ 		}
+ 		char l1[17], l2[17];
+ 		ui_svc_boot_text(l1, l2);
++		if (getenv("SIM_NO_BOOT_TEXT") != NULL)	// Capsule+: the website's picture, without an owner's lines
++			l1[0] = l2[0] = '\0';
+ 		ui_draw_splash(board.name, "a1b2c3d4", l1, l2);
+ 		return true;
+ 	}
