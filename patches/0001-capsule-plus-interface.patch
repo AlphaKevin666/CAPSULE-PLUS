@@ -491,10 +491,17 @@ index 16ac72e..fb8ca64 100644
 +// Capsule+
 +#include "hud_ui.inc"
 diff --git a/tests/host/sim/ui_sim.c b/tests/host/sim/ui_sim.c
-index e8783fb..ce4aedc 100644
+index e8783fb..aba1a7f 100644
 --- a/tests/host/sim/ui_sim.c
 +++ b/tests/host/sim/ui_sim.c
-@@ -1445,6 +1445,38 @@ void radio_req_vfo_set(uint32_t hz)
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright (c) 2026 The RadioFoundry Authors
++// Copyright (c) 2026 Capsule+ (W5ADH) (changes)
+ // The UI host simulator (ui_sim.h). Everything core/ui needs from the firmware is simulated here: the board
+ // descriptor, hal_millis, the radio core (radio_get_view / radio_req_*), the codeplug, the host link and the
+ // services other packages own (ui_svc.h; the settings store is the weak one from ui_svc_stub.c).
+@@ -1445,6 +1446,38 @@ void radio_req_vfo_set(uint32_t hz)
  	view.ch.tx_hz = vfo_tx_hz;
  	changed();
  }
