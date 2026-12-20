@@ -1,0 +1,127 @@
+diff --git a/core/ui/ui_menus.c b/core/ui/ui_menus.c
+index 7b1c44e..380369e 100644
+--- a/core/ui/ui_menus.c
++++ b/core/ui/ui_menus.c
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright (c) 2026 The RadioFoundry Authors
++// Copyright (c) 2026 Capsule+ (W5ADH) (changes)
+ // The list screens and the screen table (information-architecture.md 4, 6, 8): the Hub with its six destinations,
+ // actions on a station, Contacts, Messages, Recent, Channels, Tools, Settings grouped by intent, the talk target
+ // picker, information pages and the one confirmation (factory reset, P7).
+@@ -8,6 +9,7 @@
+ #include "board.h"
+ #include "ui_nav.h"
+ #include "ui_svc.h"
++#include "capsule_plus_version.h"	// Capsule+
+ #include "ui_svc_aprs.h"
+ #include "aprs/aprs_fmt.h"
+ #include "font.h"
+@@ -5284,7 +5286,7 @@ static const char *about_text(void)
+ 	// wider than the display and the release wrapped without its label. A release: its name, then the commit it was
+ 	// built from; any other build: the commit alone
+ 	sb_str(&b, TR(ABOUT_BODY_FIRMWARE, "Firmware: "));
+-	sb_str(&b, "RadioFoundry\n");
++	sb_str(&b, "Capsule+ v" CAPSULE_PLUS_VERSION "\n");	// Capsule+: the firmware's own name
+ 	if (RFOUNDRY_RELEASE[0] != '\0') {
+ 		sb_str(&b, TR(ABOUT_BODY_RELEASE, "Release: "));
+ 		sb_str(&b, RFOUNDRY_RELEASE);
+@@ -5308,15 +5310,12 @@ static const char *about_text(void)
+ 	// The authors (the copyright line above) are everyone who has contributed: too many to list here, so the page
+ 	// names the maintainers (AUTHORS) and says where the contributors are listed. One maintainer per line, in AUTHORS
+ 	// order: a comma-joined list wraps mid-name on every display
+-	sb_str(&b, RFOUNDRY_ABOUT_AUTHOR_COUNT > 1 ? TR(ABOUT_BODY_MAINTAINERS, "Maintainers:") :
+-		TR(ABOUT_BODY_MAINTAINER, "Maintainer:"));
+-	for (unsigned i = 0; i < RFOUNDRY_ABOUT_AUTHOR_COUNT; i++) {
+-		sb_chr(&b, RFOUNDRY_ABOUT_AUTHOR_COUNT > 1 ? '\n' : ' ');
+-		sb_str(&b, about_authors[i]);
+-	}
+-	sb_chr(&b, '\n');
++	// Capsule+: its own maintainer and project page (the License line above keeps the base's copyright notice)
++	(void)about_authors;
++	sb_str(&b, TR(ABOUT_BODY_MAINTAINER, "Maintainer:"));
++	sb_str(&b, " W5ADH\n");
+ 	sb_str(&b, TR(ABOUT_BODY_CONTRIBUTORS, "Contributors:"));
+-	sb_str(&b, "\ngithub.com/radiofoundry");	// on its own line, as a maintainer is: it never wraps after the label
++	sb_str(&b, "\ngithub.com/w5adh/capsule-plus");	// on its own line, as a maintainer is: it never wraps after the label
+ 	for (unsigned i = 0; i < RFOUNDRY_ABOUT_THIRD_PARTY_COUNT; i++) {
+ 		sb_chr(&b, '\n');
+ 		sb_str(&b, about_third[i][0]);
+diff --git a/core/ui/ui_screens.c b/core/ui/ui_screens.c
+index 16ac72e..fb8ca64 100644
+--- a/core/ui/ui_screens.c
++++ b/core/ui/ui_screens.c
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright (c) 2026 The RadioFoundry Authors
++// Copyright (c) 2026 Capsule+ (W5ADH) (changes)
+ // Home, quick settings and the boot splash, laid out from the display size (docs/ux/information-architecture.md 3, 5;
+ // docs/ux/wireframes). Regions top to bottom: status strip, place, talk target, activity, hint row.
+ #include <string.h>
+@@ -73,6 +74,12 @@ static void accent_apply(void)
+ 	}
+ }
+ 
++// Capsule+'s interface (hud_ui.inc, included at the end of this file)
++static void hud_palette(void);
++static bool hud_home(const radio_view_t *v, const ui_state_t *s);
++static bool hud_list(const radio_view_t *v, const ui_state_t *s, const ui_list_t *l);
++static bool hud_quick(const radio_view_t *v, const ui_state_t *s);
++
+ void ui_theme_set(uint8_t theme)
+ {
+ 	if (!CONFIG_UI_COLOR)
+@@ -121,6 +128,7 @@ void ui_theme_set(uint8_t theme)
+ 	ui_col.pill_fg = RGB565(255, 255, 255);
+ 	ui_col.pill_dark_fg = RGB565(0, 0, 0);
+ 	accent_apply();
++	hud_palette();	// Capsule+: its own colors on a color display it draws
+ }
+ 
+ void ui_accent_set(uint8_t accent)
+@@ -782,8 +790,11 @@ static int draw_wordmark(const font_t *f, int y)
+ 	return f->h;
+ }
+ 
++static bool hud_splash(const char *board_name, const char *line1, const char *line2);
+ void ui_draw_splash(const char *board_name, const char *version, const char *line1, const char *line2)
+ {
++	if (hud_splash(board_name, line1, line2))	// Capsule+
++		return;
+ 	int w = gfx_width(), h = gfx_height();
+ 	const ui_layout_t *L = &ui_layout;
+ 	gfx_clear(ui_col.bg);
+@@ -2155,6 +2166,8 @@ static void draw_home_large(const radio_view_t *v, const ui_state_t *s)
+ 
+ void ui_draw_home(const radio_view_t *v, const ui_state_t *s)
+ {
++	if (hud_home(v, s))	// Capsule+
++		return;
+ #if CONFIG_DUAL_WATCH
+ 	if (s->dual.on) {
+ 		ui_draw_home_dual(v, s);
+@@ -3084,6 +3097,8 @@ int ui_list_rows(const ui_list_t *l)
+ 
+ void ui_draw_list(const radio_view_t *v, const ui_state_t *s, const ui_list_t *l)
+ {
++	if (hud_list(v, s, l))	// Capsule+
++		return;
+ 	const ui_layout_t *L = &ui_layout;
+ 	const font_t *f = L->small;
+ 	int w = gfx_width();
+@@ -3612,6 +3627,8 @@ static void __attribute__((noinline)) draw_quick_tiles(const radio_view_t *v, co
+ 
+ void ui_draw_quick(const radio_view_t *v, const ui_state_t *s)
+ {
++	if (hud_quick(v, s))	// Capsule+
++		return;
+ 	if (gfx_width() < 150)
+ 		draw_quick_list(v, s);
+ 	else
+@@ -3684,3 +3701,6 @@ void ui_draw_diag(const radio_view_t *v, uint32_t keys, int32_t enc_total, uint8
+ 		ui_col.idle);
+ }
+ #endif
++
++// Capsule+
++#include "hud_ui.inc"

@@ -1,0 +1,1036 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Capsule+ (W5ADH)
+//
+// Capsule+'s interface: a dashboard (HUD) look for color displays of at least 200 x 300. Cut-corner panels with a
+// drop shadow, a dark side wall and a lit edge; text in Michroma (fonts/michroma.inc); Home with the talkgroup (or,
+// during a call, the station) in the top window, the last station heard (or the talkgroup) bottom left and a round
+// signal meter bottom right; dual watch as two windows; the menus and Quick settings as raised panels.
+//
+// Included at the end of ui_screens.c so it can use that file's helpers. It only reads radio_view_t and ui_state_t.
+// Screens it does not draw fall back to the stock ones, drawn in its colors (hud_palette).
+// The panel shows 16 colors at a time (GFX_INDEXED): the depth is a few solid bands, not a gradient.
+
+#include "codeplug/dmr_iddb.h"
+#include "ui_nav.h"
+
+// ---- colors ---------------------------------------------------------------------------------------------------------
+
+static struct {
+	color_t bg, panel, band, deep, wall, wall_dim, black;	// the screen and the panels' faces and depth
+	color_t prim, bright, dim, line, white;			// cyan, its highlight, secondary text, rules, main text
+	color_t rx, tx, amber, ink;				// a call, a transmission, warnings, text on a fill
+} hc;
+
+static bool hud_active(void)
+{
+	return CONFIG_UI_COLOR && gfx_bpp() != 1 && gfx_width() >= 200 && gfx_height() >= 300;
+}
+
+static void hud_palette(void)
+{
+	if (!hud_active())
+		return;
+	hc.bg = RGB565(5, 14, 26);
+	hc.panel = RGB565(10, 30, 50);
+	hc.band = RGB565(18, 50, 76);
+	hc.deep = RGB565(7, 22, 38);
+	hc.wall = RGB565(14, 96, 110);
+	hc.wall_dim = RGB565(3, 8, 16);
+	hc.black = RGB565(0, 0, 0);
+	hc.prim = RGB565(41, 216, 236);
+	hc.bright = RGB565(125, 243, 255);
+	hc.dim = RGB565(74, 158, 178);
+	hc.line = RGB565(22, 70, 90);
+	hc.white = RGB565(232, 252, 255);
+	hc.rx = RGB565(76, 255, 138);
+	hc.tx = RGB565(255, 77, 94);
+	hc.amber = RGB565(255, 164, 28);
+	hc.ink = hc.bg;
+	// the stock screens this interface falls back to, in the same colors
+	ui_col.bg = hc.bg;
+	ui_col.fg = hc.white;
+	ui_col.dim = hc.dim;
+	ui_col.line = hc.line;
+	ui_col.tx = hc.tx;
+	ui_col.rx = hc.rx;
+	ui_col.warn = hc.amber;
+	ui_col.idle = hc.panel;
+	ui_col.focus = hc.prim;
+	ui_col.focus_fg = hc.ink;
+	ui_col.hint_bg = hc.panel;
+	ui_col.priv = hc.dim;
+	ui_col.pill_fg = hc.white;
+	ui_col.pill_dark_fg = hc.ink;
+	ui_col.chnum = hc.prim;
+	ui_col.strip_bg = hc.panel;
+	ui_col.strip_warn = hc.amber;
+}
+
+// ---- Michroma -------------------------------------------------------------------------------------------------------
+
+typedef struct {
+	uint8_t adv;
+	int8_t xoff;
+	uint8_t w, h;
+	int8_t top;		// first row, relative to the baseline (negative: above it)
+	uint16_t off;
+} hud_glyph_t;
+typedef struct {
+	uint8_t px, cap, space, last;	// em size, capital height, a space's advance, highest code held
+	const hud_glyph_t *g;
+	const uint8_t *bits;
+} hud_face_t;
+#include "fonts/michroma.inc"
+
+#define HUD_ALT_MAX	160	// the longest text alternates expand to
+enum { HL, HC, HR };		// text alignment
+
+static const hud_glyph_t *hud_glyph(const hud_face_t *fc, uint8_t c)
+{
+	if (c >= 'a' && c <= 'z')
+		c = (uint8_t)(c - 32);
+	else if (c >= FONT_LATIN1_FIRST)
+		c = (uint8_t)font_fold((char)c);
+	if (c >= 'a' && c <= 'z')
+		c = (uint8_t)(c - 32);
+	if (c < 0x20 || c > fc->last)
+		return NULL;
+	return &fc->g[c - 0x20];
+}
+
+static int hud_sw(const hud_face_t *fc, const char *s)
+{
+	int w = 0;
+	for (; *s; s++) {
+		const hud_glyph_t *g = hud_glyph(fc, (uint8_t)*s);
+		if (g != NULL)
+			w += g->adv;
+	}
+	return w;
+}
+
+// an anti-aliased edge: a of 3 between fg and bg
+static color_t hud_mix(color_t fg, color_t bg, unsigned a)
+{
+	unsigned r = ((fg >> 11) * a + (bg >> 11) * (3u - a)) / 3u;
+	unsigned g = ((((unsigned)fg >> 5) & 63u) * a + (((unsigned)bg >> 5) & 63u) * (3u - a)) / 3u;
+	unsigned b = ((fg & 31u) * a + (bg & 31u) * (3u - a)) / 3u;
+	return (color_t)((r << 11) | (g << 5) | b);
+}
+
+static void hud_draw(const hud_face_t *fc, int x, int base, const char *s, color_t c)
+{
+	for (; *s; s++) {
+		const hud_glyph_t *g = hud_glyph(fc, (uint8_t)*s);
+		if (g == NULL)
+			continue;
+		int bpr = (g->w * 2 + 7) / 8;
+		const uint8_t *row = fc->bits + g->off;
+		for (int r = 0; r < g->h; r++, row += bpr) {
+			int yy = base + g->top + r;
+			for (int col = 0; col < g->w; col++) {
+				unsigned a = (row[col >> 2] >> (6 - 2 * (col & 3))) & 3u;
+				int xx = x + g->xoff + col;
+				if (a == 3)
+					gfx_pixel(xx, yy, c);
+				else if (a)
+					gfx_pixel(xx, yy, hud_mix(c, gfx_get_pixel(xx, yy), a));
+			}
+		}
+		x += g->adv;
+	}
+}
+
+// The face for a size: the largest at or below it
+static int hud_face(int px)
+{
+	int i = HUD_FACE_COUNT - 1;
+	while (i > 0 && hud_faces[i].px > px)
+		i--;
+	return i;
+}
+
+// Text of up to px pixels, its capitals centered on cy; x is its left edge, centre or right edge. Shrunk through the
+// faces (a text's shorter alternates first), then cut with dots, to fit max_w. Returns the width drawn
+static int hud_text(int px, int x, int cy, const char *s, color_t c, int align, int max_w)
+{
+	static char alt[HUD_ALT_MAX], fit[64];
+	const hud_face_t *fc = NULL;
+	const char *shown = s;
+	if (s == NULL || !s[0])
+		return 0;
+	for (int i = hud_face(px); i >= 0 && fc == NULL; i--) {
+		bool more = true;
+		for (int level = 0; more && fc == NULL; level++) {
+			if (strchr(s, TEXT_ALT_OPEN[0]))
+				gfx_text_alt(s, level, alt, sizeof alt, &more);
+			else {
+				str_copy(alt, sizeof alt, s);
+				more = false;
+			}
+			// the largest face holds only what a call sign is written with
+			if (i == HUD_FACE_COUNT - 1 && strspn(alt, " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ/-.") != strlen(alt))
+				break;
+			if (hud_sw(&hud_faces[i], alt) <= max_w || (i == 0 && !more)) {
+				fc = &hud_faces[i];
+				shown = alt;
+			}
+		}
+	}
+	if (fc == NULL)
+		fc = &hud_faces[0];
+	size_t n = strlen(shown);
+	if (n > sizeof fit - 4)
+		n = sizeof fit - 4;
+	memcpy(fit, shown, n);
+	fit[n] = 0;
+	while (n > 1 && hud_sw(fc, fit) > max_w) {
+		n--;
+		memcpy(fit, shown, n);
+		memcpy(fit + n, "..", 3);
+	}
+	int tw = hud_sw(fc, fit);
+	int x0 = align == HC ? x - tw / 2 : align == HR ? x - tw : x;
+	hud_draw(fc, x0, cy + fc->cap / 2, fit, c);
+#ifdef GFX_FIT_TRACE
+	const int clip[4] = { 0, 0, gfx_width(), gfx_height() };
+	gfx_draw_trace(GFX_TRACE_TEXT, x0, cy - fc->cap / 2, tw, fc->cap, clip, fit);
+#endif
+	return tw;
+}
+
+static void hud_upper(char *out, size_t cap, const char *s)
+{
+	size_t i = 0;
+	for (; s[i] && i + 1 < cap; i++) {
+		uint8_t c = (uint8_t)s[i];
+		out[i] = (c >= 'a' && c <= 'z') || (c >= 0xE0u && c <= 0xFEu && c != 0xF7u) ? (char)(c - 32u) : (char)c;
+	}
+	out[i] = 0;
+}
+
+// ---- panels ---------------------------------------------------------------------------------------------------------
+
+enum { HU_TL = 1, HU_TR = 2, HU_BR = 4, HU_BL = 8 };
+
+// How far a cut-corner panel's left and right ends are cut in at row r
+static void hu_cut_at(int h, int c, unsigned cut, int r, int *l, int *rt)
+{
+	*l = *rt = 0;
+	if (r < c) {
+		if (cut & HU_TL)
+			*l = c - r;
+		if (cut & HU_TR)
+			*rt = c - r;
+	}
+	if (r >= h - c) {
+		int d = r - (h - c) + 1;
+		if (cut & HU_BL)
+			*l = d;
+		if (cut & HU_BR)
+			*rt = d;
+	}
+}
+
+static void hu_rows(int x, int y, int w, int h, int c, unsigned cut, int r0, int r1, color_t col)
+{
+	if (r0 < 0)
+		r0 = 0;
+	if (r1 > h)
+		r1 = h;
+	for (int r = r0; r < r1; r++) {
+		int l, rt;
+		hu_cut_at(h, c, cut, r, &l, &rt);
+		if (w - l - rt > 0)
+			gfx_fill(x + l, y + r, w - l - rt, 1, col);
+	}
+}
+
+static void hu_fill(int x, int y, int w, int h, int c, unsigned cut, color_t col)
+{
+	hu_rows(x, y, w, h, c, cut, 0, h, col);
+}
+
+static void hu_edge(int x, int y, int w, int h, int c, unsigned cut, color_t col)
+{
+	if (w <= 2 || h <= 2)
+		return;
+	for (int r = 0; r < h; r++) {
+		int l, rt;
+		hu_cut_at(h, c, cut, r, &l, &rt);
+		if (r == 0 || r == h - 1) {
+			gfx_fill(x + l, y + r, w - l - rt, 1, col);
+			continue;
+		}
+		gfx_pixel(x + l, y + r, col);
+		gfx_pixel(x + w - 1 - rt, y + r, col);
+	}
+}
+
+// A raised panel: drop shadow, side wall, face (lit band at the top, darker lower part), inner rim, outline, lit edge.
+// The shadow and wall take 3 pixels right and 4 down of the w x h given. face: hc.panel or a fill (the selection)
+static void hu_panel(int x, int y, int w, int h, int c, unsigned cut, color_t face, color_t line, int lw)
+{
+	bool sel = face != hc.panel;
+	w -= 3;
+	h -= 4;
+	hu_fill(x + 3, y + 4, w, h, c, cut, hc.black);
+	hu_fill(x + 1, y + 2, w, h, c, cut, sel ? hc.wall : hc.wall_dim);
+	int band = h / 7 < 3 ? 3 : h / 7, low = h * 3 / 5;
+	hu_rows(x, y, w, h, c, cut, 0, band, sel ? hc.bright : hc.band);
+	hu_rows(x, y, w, h, c, cut, band, low, face);
+	hu_rows(x, y, w, h, c, cut, low, h, sel ? face : hc.deep);
+	if (!sel && w > 12 && h > 12)
+		hu_edge(x + 3, y + 3, w - 6, h - 6, c > 3 ? c - 3 : 1, cut, hc.line);
+	for (int k = 0; k < lw; k++)
+		hu_edge(x + k, y + k, w - 2 * k, h - 2 * k, c > k ? c - k : 1, cut, line);
+	int l0 = (cut & HU_TL) ? c : 2, r0 = (cut & HU_TR) ? c : 2;
+	if (w - l0 - r0 - 2 > 0)
+		gfx_fill(x + l0 + 1, y + lw, w - l0 - r0 - 2, 1, hc.bright);
+}
+
+// A corner bracket, the HUD's accent mark
+static void hu_corner(int x, int y, int dx, int dy, int len, color_t col)
+{
+	gfx_fill(dx > 0 ? x : x - len + 1, y, len, 2, col);
+	gfx_fill(x - (dx > 0 ? 0 : 1), dy > 0 ? y : y - len + 1, 2, len, col);
+}
+
+static void hu_ruler(int x, int y, int w)
+{
+	gfx_fill(x, y, w, 1, hc.line);
+	for (int i = 0; i <= w; i += 8)
+		gfx_fill(x + i, y, 1, i % 32 ? 3 : 6, hc.dim);
+}
+
+static void hu_tag(int x, int y, int w, int h, const char *word, color_t fill, color_t line, color_t ink)
+{
+	if (fill)
+		hu_fill(x, y, w, h, 4, HU_TR | HU_BL, fill);
+	else
+		hu_edge(x, y, w, h, 4, HU_TR | HU_BL, line);
+	hud_text(11, x + w / 2, y + h / 2, word, ink, HC, w - 4);
+}
+
+static void hu_chev(int x, int cy, int h, color_t col)
+{
+	for (int n = 0; n < 2; n++)
+		for (int k = 0; k <= h / 2; k++) {
+			gfx_fill(x + n * 6 + k, cy - h / 2 + k, 2, 1, col);
+			gfx_fill(x + n * 6 + k, cy + h / 2 - k, 2, 1, col);
+		}
+}
+
+// ---- the round meter ------------------------------------------------------------------------------------------------
+
+static const uint8_t hu_sin_q[91] = {
+	0, 4, 9, 13, 18, 22, 27, 31, 35, 40, 44, 49, 53, 57, 62, 66, 70, 75, 79, 83, 87, 91, 96, 100, 104, 108, 112, 116,
+	120, 124, 127, 131, 135, 139, 143, 146, 150, 153, 157, 160, 164, 167, 171, 174, 177, 180, 183, 186, 190, 192, 195,
+	198, 201, 204, 206, 209, 211, 214, 216, 219, 221, 223, 225, 227, 229, 231, 233, 235, 236, 238, 240, 241, 243, 244,
+	245, 246, 247, 248, 249, 250, 251, 252, 253, 253, 254, 254, 254, 255, 255, 255, 255 };
+
+static int hu_sin(int deg)
+{
+	deg %= 360;
+	if (deg < 0)
+		deg += 360;
+	if (deg <= 90)
+		return hu_sin_q[deg];
+	if (deg <= 180)
+		return hu_sin_q[180 - deg];
+	if (deg <= 270)
+		return -hu_sin_q[deg - 180];
+	return -hu_sin_q[360 - deg];
+}
+#define hu_cos(d)	hu_sin((d) + 90)
+
+// n segments climb clockwise from the lower left around 270 degrees, lit of them in col
+static void hu_ring(int cx, int cy, int r, int thick, int n, int lit, color_t col, bool ticks)
+{
+	int seg = 270 * 4 / n;	// quarter degrees
+	for (int i = 0; i < n; i++) {
+		color_t c = i < lit ? col : hc.line;
+		int a0 = 135 * 4 + i * seg + 6, a1 = 135 * 4 + (i + 1) * seg - 6;
+		for (int a = a0; a <= a1; a += 3) {
+			int deg = a / 4, cs = hu_cos(deg), sn = hu_sin(deg);
+			for (int k = r - thick + 1; k <= r; k++)
+				gfx_pixel(cx + cs * k / 255, cy + sn * k / 255, c);
+		}
+	}
+	if (ticks)
+		for (int i = 0; i <= 10; i++) {
+			int deg = 135 + i * 27, cs = hu_cos(deg), sn = hu_sin(deg);
+			for (int k = r + 4; k <= r + 6; k++)
+				gfx_pixel(cx + cs * k / 255, cy + sn * k / 255, hc.dim);
+		}
+	for (int deg = 0; deg < 360; deg += 2)
+		gfx_pixel(cx + hu_cos(deg) * (r - thick - 3) / 255, cy + hu_sin(deg) * (r - thick - 3) / 255, hc.line);
+}
+
+// 0..20 lit segments for a received level (-125 .. -53 dBm); a reception with no level lights one
+static int hu_level(int16_t dbm)
+{
+	if (dbm >= 0)
+		return 1;
+	int n = (dbm + 125) * 20 / 72;
+	return n < 1 ? 1 : n > 20 ? 20 : n;
+}
+
+// The signal meter with its reading in the middle: the S unit and dBm, TX and the power level, or "--"
+static void hu_signal(int cx, int cy, int r, int thick, bool tx, bool rx, int16_t dbm, const char *power, bool big)
+{
+	static char su[8], db[16];
+	sbuf_t b;
+	hu_ring(cx, cy, r, thick, 20, tx ? 20 : rx ? hu_level(dbm) : 0, tx ? hc.tx : hc.rx, big);
+	int in = 2 * (r - thick - 4);
+	if (tx) {
+		hud_text(14, cx, cy - (big ? 6 : 0), "TX", hc.tx, HC, in);
+		if (big && power != NULL && power[0])
+			hud_text(11, cx, cy + 8, power, hc.dim, HC, in);
+	} else if (rx && dbm < 0) {
+		int32_t s = dbm >= -93 ? 9 : 9 - (-93 - dbm + 3) / 6;
+		sb_init(&b, su, sizeof su);
+		sb_chr(&b, 'S');
+		sb_u32(&b, (uint32_t)(s < 0 ? 0 : s), 1);
+		hud_text(14, cx, cy - (big ? 6 : 0), su, hc.white, HC, in);
+		if (big) {
+			sb_init(&b, db, sizeof db);
+			sb_i32(&b, dbm);
+			sb_str(&b, " DBM");
+			hud_text(11, cx, cy + 8, db, hc.dim, HC, in);
+		}
+	} else {
+		hud_text(14, cx, cy - (big ? 6 : 0), "--", hc.dim, HC, in);
+	}
+	if (big)
+		hud_text(11, cx, cy + r - 2, "SIGNAL", hc.dim, HC, 2 * r);
+}
+
+// ---- the status strip and the key bar -------------------------------------------------------------------------------
+
+#define HUD_PAD		3	// panels' margin at the screen edge
+#define HUD_STRIP_H	32
+#define HUD_BODY_Y	(HUD_PAD + HUD_STRIP_H + 4)
+#define HUD_BAR_H	30
+#define HUD_BAR_Y	(gfx_height() - HUD_BAR_H - HUD_PAD)
+
+static void hud_strip(const radio_view_t *v, const ui_state_t *s)
+{
+	ui_strip_draws++;
+	int w = gfx_width(), cy = HUD_PAD + HUD_STRIP_H / 2 - 1;
+	hu_panel(HUD_PAD, HUD_PAD, w - 2 * HUD_PAD, HUD_STRIP_H, 8, HU_TL | HU_BR, hc.panel, hc.dim, 1);
+	radio_state_t st = v->state;
+	if (st == RS_IDLE && v->monitor && v->ch.mode != RADIO_MODE_DMR)
+		st = RS_RX;
+	const char *word = TR(TOP_STATE_IDLE, "IDLE");
+	color_t fill = 0, ink = hc.prim;
+	if (st == RS_IDLE && s->scanning)
+		word = "SCAN";
+	if (st == RS_RX) {
+		word = "RX";
+		fill = hc.rx;
+		ink = hc.ink;
+	} else if (st == RS_TX) {
+		word = "TX";
+		fill = hc.tx;
+		ink = hc.white;
+	} else if (st == RS_TX_DENIED) {
+		word = "NO TX";
+		fill = hc.amber;
+		ink = hc.ink;
+	}
+#if CONFIG_DUAL_WATCH
+	if (st == RS_IDLE && s->dual.on && s->dual.rx != UI_DUAL_NONE) {
+		word = "RX";
+		fill = hc.rx;
+		ink = hc.ink;
+	}
+#endif
+	int px = HUD_PAD + 7;
+	hu_tag(px, cy - 9, 50, 18, word, fill, hc.prim, ink);
+	int x = px + 58;
+	// right, right to left: the battery, the signal bars
+	int rx = w - HUD_PAD - 10;
+	if (!s->no_battery) {
+		uint8_t low = s->low_batt_pct ? s->low_batt_pct : 15;
+		color_t bc = s->battery_pct <= low ? hc.amber : hc.prim;
+		rx -= 28;
+		hu_edge(rx, cy - 7, 26, 14, 1, 0, bc);
+		gfx_fill(rx + 26, cy - 3, 2, 6, bc);
+		int fw = 22 * s->battery_pct / 100;
+		if (fw > 0)
+			gfx_fill(rx + 2, cy - 5, fw, 10, bc);
+		rx -= 8;
+	}
+	rx -= 20;
+	uint8_t bars = rssi_bars(v->rssi_dbm);
+	for (int i = 0; i < 4; i++)
+		gfx_fill(rx + i * 5, cy + 7 - (4 + i * 4), 3, 4 + i * 4, i < bars ? hc.prim : hc.line);
+	int room = rx - 6;
+	x += hud_text(14, x, cy, mode_word(v), hc.white, HL, room - x) + 8;
+	if (s->locked && x + 30 < room)
+		x += hud_text(11, x, cy, "LOCK", hc.amber, HL, room - x) + 6;
+	if (s->unread && x + 20 < room) {
+		char m[6];
+		sbuf_t b;
+		sb_init(&b, m, sizeof m);
+		sb_chr(&b, 'M');
+		sb_u32(&b, s->unread > 9 ? 9 : s->unread, 1);
+		hud_text(11, x, cy, m, hc.amber, HL, room - x);
+	}
+}
+
+// The key bar: the left and right keys' words and an optional middle text; a toast takes the bar over
+static void hud_bar(const ui_state_t *s, const char *left, const char *mid, const char *right)
+{
+	int w = gfx_width(), y = HUD_BAR_Y, cy = y + HUD_BAR_H / 2 - 2;
+	ui_hint_draws++;
+	if (s->toast != NULL) {
+		static char up[64];
+		hud_upper(up, sizeof up, s->toast);
+		hu_panel(HUD_PAD, y, w - 2 * HUD_PAD, HUD_BAR_H, 8, HU_TL | HU_BR, hc.prim, hc.bright, 1);
+		hud_text(14, w / 2, cy, up, hc.ink, HC, w - 24);
+		return;
+	}
+	hu_panel(HUD_PAD, y, w - 2 * HUD_PAD, HUD_BAR_H, 8, HU_TL | HU_BR, hc.panel, hc.prim, 1);
+	int lw = hud_text(18, 14, cy, left, hc.bright, HL, w / 3);
+	int rw = hud_text(18, w - 17, cy, right, hc.bright, HR, w / 3);
+	if (mid != NULL && mid[0])
+		hud_text(11, (14 + lw + w - 17 - rw) / 2, cy, mid, hc.dim, HC, w - 31 - lw - rw - 12);
+}
+
+// ---- Home -----------------------------------------------------------------------------------------------------------
+
+// A database or contact text "CALL NAME CITY STATE COUNTRY" split: the call sign (or the whole text, or the ID), the
+// first name and where they are
+static void hud_split_caller(const char *text, uint32_t id, char *call, size_t cn, char *name, size_t nn, char *loc,
+			     size_t ln)
+{
+	call[0] = name[0] = loc[0] = 0;
+	const char *p = text;
+	while (*p == ' ')
+		p++;
+	const char *st = p;
+	bool letter = false, digit = false;
+	while (*p && *p != ' ') {
+		char c = *p++;
+		if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'))
+			letter = true;
+		else if (c >= '0' && c <= '9')
+			digit = true;
+		else if (c != '/') {
+			letter = false;
+			break;
+		}
+	}
+	sbuf_t b;
+	if (letter && digit && (size_t)(p - st) < cn) {
+		char tmp[24];
+		size_t n = (size_t)(p - st);
+		memcpy(tmp, st, n);
+		tmp[n] = 0;
+		hud_upper(call, cn, tmp);
+		while (*p == ' ')
+			p++;
+		static char rest[64];
+		hud_upper(rest, sizeof rest, p);
+		char *sp = strchr(rest, ' ');
+		if (sp != NULL) {
+			*sp++ = 0;
+			while (*sp == ' ')
+				sp++;
+			str_copy(loc, ln, sp);
+		}
+		str_copy(name, nn, rest);
+	} else if (text[0]) {
+		hud_upper(call, cn, text);
+	} else {
+		sb_init(&b, call, cn);
+		sb_u32(&b, id, 1);
+	}
+}
+
+// "45S", "3M": how long ago
+static void hud_age(char *out, size_t cap, uint32_t ms)
+{
+	uint32_t sec = ms / 1000u, n = sec;
+	char unit = 'S';
+	if (sec >= 86400u) { n = sec / 86400u; unit = 'D'; }
+	else if (sec >= 3600u) { n = sec / 3600u; unit = 'H'; }
+	else if (sec >= 60u) { n = sec / 60u; unit = 'M'; }
+	sbuf_t b;
+	sb_init(&b, out, cap);
+	sb_u32(&b, n, 1);
+	sb_chr(&b, unit);
+}
+
+// The database's whole text for a caller ("CALL NAME CITY STATE COUNTRY"): the radio view's name is cut short, which
+// loses the place. Looked up once a caller (a flash read)
+extern bool dmr_iddb_lookup(uint32_t id, char *out, size_t len) __attribute__((weak));
+static const char *hud_caller_text(uint32_t src, const char *fallback)
+{
+	static uint32_t last;
+	static char text[DMR_IDDB_TEXT_MAX + 1];
+	static bool found;
+	if (src != last) {
+		last = src;
+		found = dmr_iddb_lookup != NULL && dmr_iddb_lookup(src, text, sizeof text) && text[0];
+	}
+	// a codeplug contact's own name comes first, as the radio's view has it
+	if (fallback[0] && (!found || strncmp(fallback, text, strlen(fallback)) != 0))
+		return fallback;
+	return found ? text : fallback;
+}
+
+// Where Home's own layout gives way to the stock screen: states with warnings or detail it has no room for
+static bool hud_home_ok(const radio_view_t *v)
+{
+	if (v->hotspot || v->state == RS_TX_DENIED)
+		return false;
+#if CONFIG_DMR
+	if (v->ch.mode == RADIO_MODE_DMR && v->state == RS_RX && v->dmr.call.emergency)
+		return false;
+#endif
+	return true;
+}
+
+static void hud_home_single(const radio_view_t *v, const ui_state_t *s)
+{
+	int w = gfx_width();
+	static char buf[64], up[64], opt[20], fl[24], l1[48], l2[24];
+	static char call[24], name[32], loc[40];
+	sbuf_t b;
+	bool tx = v->state == RS_TX, data = tx && sending_data(v);
+	bool analog = v->ch.mode == RADIO_MODE_FM, live = false;
+	call[0] = name[0] = loc[0] = l1[0] = l2[0] = 0;
+
+	// the talk target (l1), the slot and color code (l2), the caller
+#if CONFIG_DMR
+	if (v->ch.mode == RADIO_MODE_DMR) {
+		live = v->state == RS_RX && v->dmr.active && (v->dmr.state == RDMR_RX || v->dmr.state == RDMR_RX_OTHER) &&
+		       v->dmr.call.src;
+		sb_init(&b, l1, sizeof l1);
+		if (live)
+			sb_target(&b, v->dmr.call.dst, !v->dmr.call.group, v->dmr.call.dst_name);
+		else
+			sb_target(&b, v->dmr.target_id, v->dmr.target_private, v->dmr.target_name);
+		sb_init(&b, l2, sizeof l2);
+		sb_str(&b, "TS");
+		sb_u32(&b, live && v->dmr.rx_ts ? v->dmr.rx_ts : v->dmr.ts, 1);
+		sb_str(&b, " CC");
+		sb_u32(&b, live ? v->dmr.rx_cc : v->dmr.cc, 1);
+		if (live)
+			hud_split_caller(hud_caller_text(v->dmr.call.src, v->dmr.call.src_name), v->dmr.call.src, call,
+					 sizeof call, name, sizeof name, loc, sizeof loc);
+	}
+#endif
+	if (analog) {
+		sb_init(&b, l1, sizeof l1);
+		sb_str(&b, v->ch.bw == RADIO_BW_25K ? "25K" : "12.5K");
+		if (v->ch.tx_tone.type != TONE_NONE) {
+			sb_str(&b, " T");
+			sb_tone(&b, &v->ch.tx_tone);
+		}
+		if (v->ch.rx_tone.type != TONE_NONE) {
+			sb_str(&b, " R");
+			sb_tone(&b, &v->ch.rx_tone);
+		}
+	}
+	bool rxing = v->state == RS_RX || (v->monitor && analog);
+	bool busy = tx || live;
+
+	gfx_clear(hc.bg);
+	hud_strip(v, s);
+
+	// ---- the top window
+	int x0 = HUD_PAD, ww = w - 2 * HUD_PAD, y0 = HUD_BODY_Y + 2, wh = 160;
+	color_t edge = tx ? hc.tx : rxing ? hc.rx : hc.prim;
+	hu_panel(x0, y0, ww, wh, 14, HU_TL | HU_BR, hc.panel, edge, 2);
+	hu_corner(x0 + ww - 5, y0, -1, 1, 22, hc.bright);
+	hu_corner(x0, y0 + wh - 8, 1, -1, 22, hc.bright);
+	int ix = x0 + 12, iw = ww - 27, cy = y0 + 15;
+	int nx = ix;
+	if (!v->vfo && v->channel_number) {
+		sb_init(&b, opt, sizeof opt);
+		sb_str(&b, "CH ");
+		sb_u32(&b, v->channel_number, 1);
+		int tw = hud_sw(&hud_faces[0], opt) + 12;
+		if (tw < 40)
+			tw = 40;
+		hu_tag(ix, cy - 8, tw, 16, opt, hc.prim, 0, hc.ink);
+		nx += tw + 6;
+	}
+	if (s->entry)
+		home_entry_text(s, buf, sizeof buf);
+	else if (v->vfo)
+		str_copy(buf, sizeof buf, "VFO");
+	else
+		str_copy(buf, sizeof buf, v->ch.name);
+	hud_upper(up, sizeof up, buf);
+	int sw = 54, sx = ix + iw - sw;
+	if (tx)
+		hu_tag(sx, cy - 8, sw, 16, "TX", hc.tx, 0, hc.white);
+	else if (rxing)
+		hu_tag(sx, cy - 8, sw, 16, "RX", hc.rx, 0, hc.ink);
+	else
+		hu_tag(sx, cy - 8, sw, 16, s->scanning ? "SCAN" : "STBY", 0, hc.dim, hc.dim);
+	hud_text(14, nx, cy, up, hc.white, HL, sx - 6 - nx);
+	hu_ruler(ix, y0 + 31, iw);
+
+	int ly = y0 + 46;
+	if (tx) {
+		hud_text(11, ix, ly, "TRANSMITTING", hc.tx, HL, iw);
+		hud_upper(up, sizeof up, data ? TR(STATE_SENDING, "SENDING") : TR(STATE_TALKING, "TALKING"));
+		hud_text(24, ix, ly + 22, up, hc.tx, HL, iw);
+		hud_upper(up, sizeof up, l1);
+		hud_text(18, ix, ly + 50, up, hc.white, HL, iw);
+		hud_text(14, ix, ly + 70, analog ? "" : l2, hc.dim, HL, iw);
+	} else if (live) {
+		hud_text(11, ix, ly, "RECEIVING", hc.rx, HL, iw / 2);
+#if CONFIG_DMR
+		sb_init(&b, opt, sizeof opt);
+		sb_str(&b, "ID ");
+		sb_u32(&b, v->dmr.call.src, 1);
+		hud_text(11, ix + iw, ly, opt, hc.dim, HR, iw / 2);
+#endif
+		hud_text(30, ix, ly + 22, call, hc.rx, HL, iw);
+		bool id_only = call[0] >= '0' && call[0] <= '9' && !name[0];
+		hud_text(18, ix, ly + 50, id_only ? "NOT IN DATABASE" : name, id_only ? hc.dim : hc.white, HL, iw);
+		hud_text(14, ix, ly + 70, loc, hc.dim, HL, iw);
+	} else {
+		hud_text(11, ix, ly, rxing ? "RECEIVING" : s->scanning ? "SCANNING" : "LISTENING", rxing ? hc.rx : hc.prim,
+			 HL, iw / 2);
+		if (!analog)
+			hud_text(11, ix + iw, ly, l2, hc.dim, HR, iw / 2);
+		static char big[48], sub[48];
+		hud_upper(big, sizeof big, up);
+		hud_upper(sub, sizeof sub, l1);
+#if CONFIG_DMR
+		if (v->ch.mode == RADIO_MODE_DMR && v->dmr.target_id) {
+			sb_init(&b, big, sizeof big);
+			sb_str(&b, v->dmr.target_private ? "PC " : "TG ");
+			sb_u32(&b, v->dmr.target_id, 1);
+			hud_upper(sub, sizeof sub, ui_name_is_id(v->dmr.target_name, v->dmr.target_id, v->dmr.target_private) ?
+				  "" : v->dmr.target_name);
+		}
+#endif
+		hud_text(30, ix, ly + 22, big, rxing ? hc.rx : hc.white, HL, iw);
+		hud_text(18, ix, ly + 50, sub, hc.prim, HL, iw);
+		hud_text(11, ix, ly + 70, v->vfo ? "" : v->zone_name, hc.dim, HL, iw);
+	}
+	// foot: the frequency, and the power level at the right
+	gfx_fill(ix, y0 + wh - 32, iw, 1, hc.line);
+	int fy = y0 + wh - 19;
+	uint32_t hz = tx && v->ch.tx_hz ? v->ch.tx_hz : v->ch.rx_hz;
+	sb_init(&b, fl, sizeof fl);
+	sb_freq(&b, hz);
+	int pw = 0;
+	if (!data && v->ch.tx_hz) {
+		const char *pn = ui_power_name(v->power, v->ch.tx_hz);
+		if (pn != NULL && pn[0])
+			pw = hud_text(14, ix + iw, fy, pn, tx ? hc.tx : hc.amber, HR, 60) + 10;
+	}
+	int lx = hud_text(11, ix, fy, tx ? "TX" : "RX", hc.dim, HL, 40) + 6;
+	int fw = hud_text(18, ix + lx, fy, fl, tx ? hc.tx : hc.prim, HL, iw - lx - pw);
+	if (lx + fw + 5 + hud_sw(&hud_faces[0], "MHZ") <= iw - pw)
+		hud_text(11, ix + lx + fw + 5, fy, "MHZ", hc.dim, HL, 40);
+
+	// ---- the bottom windows
+	int by = y0 + wh + 2, bh = HUD_BAR_Y - 2 - by;
+	int lw = ww * 62 / 100, rx0 = x0 + lw + 3, rw = ww - lw - 3;
+	hu_panel(x0, by, lw, bh, 10, HU_TR | HU_BL, hc.panel, hc.dim, 1);
+	int bx = x0 + 9, bw = lw - 21;
+	if (busy) {
+		hu_chev(bx, by + 15, 10, hc.amber);
+		hud_upper(up, sizeof up, l1);
+		hud_text(18, bx + 18, by + 15, up, hc.white, HL, bw - 18);
+		hud_text(11, bx, by + 34, analog ? "" : l2, hc.dim, HL, bw);
+		gfx_fill(bx, by + 44, bw, 1, hc.line);
+		uint32_t secs = tx ? v->tx_elapsed_ms / 1000u : 0;
+#if CONFIG_DMR
+		if (!tx && v->ch.mode == RADIO_MODE_DMR)
+			secs = v->dmr.call_ms / 1000u;
+#endif
+		sb_init(&b, opt, sizeof opt);
+		sb_mmss(&b, secs);
+		hud_text(11, bx, by + 56, "TIME", hc.dim, HL, bw / 2);
+		hud_text(14, bx + bw, by + 56, opt, tx ? hc.tx : hc.rx, HR, bw / 2);
+	} else {
+		hud_text(11, bx, by + 12, "LAST HEARD", hc.prim, HL, bw);
+		bool any = false;
+#if CONFIG_DMR
+		for (uint8_t i = 0; i < ui_recent_count() && !any; i++) {
+			const ui_recent_t *r = ui_recent_get(i);
+			if (!r || r->out)	// the list holds DMR calls
+				continue;
+			hud_split_caller(r->name, r->src, call, sizeof call, name, sizeof name, loc, sizeof loc);
+			hud_text(18, bx, by + 29, call, hc.white, HL, bw);
+			hud_text(14, bx, by + 46, name, hc.white, HL, bw);
+			sb_init(&b, opt, sizeof opt);
+			sb_str(&b, r->group ? "TG " : "PC ");
+			sb_u32(&b, r->dst, 1);
+			static char age[16];
+			hud_age(age, sizeof age, s->now_ms - r->ms);
+			int aw = hud_text(11, bx + bw, by + 61, age, hc.dim, HR, bw / 2);
+			hud_text(11, bx, by + 61, opt, hc.dim, HL, bw - aw - 6);
+			any = true;
+		}
+#endif
+		if (!any)
+			hud_text(14, bx, by + 38, "NO CALLS YET", hc.dim, HL, bw);
+	}
+	hu_panel(rx0, by, rw, bh, 10, HU_TL | HU_BR, hc.panel, hc.dim, 1);
+	const char *pn = v->ch.tx_hz ? ui_power_name(v->power, v->ch.tx_hz) : "";
+	int mr = ((bh - 4) < (rw - 3) ? (bh - 4) : (rw - 3)) / 2 - 9;
+	hu_signal(rx0 + (rw - 3) / 2, by + (bh - 4) / 2 + 1, mr, 7, tx, rxing, v->rssi_dbm, pn, true);
+
+	hud_bar(s, "MENU", "", "A/B");
+	ui_draw_banner(s);
+}
+
+// ---- dual watch -----------------------------------------------------------------------------------------------------
+#if CONFIG_DUAL_WATCH
+static void hud_dual_pane(const radio_view_t *v, const ui_state_t *s, int i, int y, int ph)
+{
+	const ui_dual_pane_t *p = &s->dual.pane[i];
+	int w = gfx_width(), x0 = HUD_PAD, bw = w - 2 * HUD_PAD;
+	bool sel = s->dual.sel == i, tx = sel && v->state == RS_TX, rx = !tx && p->rx;
+	color_t edge = tx ? hc.tx : rx ? hc.rx : sel ? hc.prim : hc.line;
+	hu_panel(x0, y, bw, ph, 12, i ? (HU_TR | HU_BL) : (HU_TL | HU_BR), hc.panel, edge, sel ? 2 : 1);
+	if (sel) {
+		if (i == 0)
+			hu_corner(x0 + bw - 5, y, -1, 1, 18, hc.bright);
+		else
+			hu_corner(x0, y + ph - 8, 1, -1, 18, hc.bright);
+	}
+	static char buf[64], up[64], call[24], name[32], loc[40], plain[HUD_ALT_MAX];
+	sbuf_t b;
+	int ix = x0 + 10, iw = bw - 23, cy = y + 14;
+	const char *ab = i ? "B" : "A";
+	if (tx)
+		hu_tag(ix, cy - 8, 20, 16, ab, hc.tx, 0, hc.white);
+	else if (rx)
+		hu_tag(ix, cy - 8, 20, 16, ab, hc.rx, 0, hc.ink);
+	else if (sel)
+		hu_tag(ix, cy - 8, 20, 16, ab, hc.prim, 0, hc.ink);
+	else
+		hu_tag(ix, cy - 8, 20, 16, ab, 0, hc.dim, hc.dim);
+	int nx = ix + 26;
+	dual_name(s, i, buf, sizeof buf);
+	hud_upper(up, sizeof up, buf);
+	int sw = 50, sx = ix + iw - sw;
+	if (tx)
+		hu_tag(sx, cy - 8, sw, 16, "TX", hc.tx, 0, hc.white);
+	else if (rx)
+		hu_tag(sx, cy - 8, sw, 16, "RX", hc.rx, 0, hc.ink);
+	else
+		hu_tag(sx, cy - 8, sw, 16, "STBY", 0, hc.dim, hc.dim);
+	hud_text(14, nx, cy, up, sel ? hc.white : hc.dim, HL, sx - 6 - nx);
+	int mw = 70, tw = iw - mw - 4;
+	hu_ruler(ix, y + 29, tw);
+	if (rx) {
+		bool more;
+		gfx_text_alt(p->caller, 0, plain, sizeof plain, &more);
+		hud_split_caller(plain, 0, call, sizeof call, name, sizeof name, loc, sizeof loc);
+		hud_text(24, ix, y + 46, call, hc.rx, HL, tw);
+		sb_init(&b, buf, sizeof buf);
+		sb_str(&b, name);
+		if (loc[0]) {
+			sb_chr(&b, ' ');
+			sb_str(&b, loc);
+		}
+		hud_text(14, ix, y + 68, buf, hc.white, HL, tw);
+	} else if (tx) {
+		hud_upper(up, sizeof up, sending_data(v) ? TR(STATE_SENDING, "SENDING") : TR(STATE_TALKING, "TALKING"));
+		hud_text(18, ix, y + 46, up, hc.tx, HL, tw);
+		hud_upper(up, sizeof up, p->target);
+		hud_text(14, ix, y + 68, up, hc.white, HL, tw);
+	} else {
+		hud_upper(up, sizeof up, p->target[0] ? p->target : p->detail);
+		hud_text(18, ix, y + 46, up, sel ? hc.white : hc.dim, HL, tw);
+		hud_upper(up, sizeof up, p->target[0] ? p->detail : p->zone);
+		hud_text(11, ix, y + 66, up, hc.dim, HL, tw);
+	}
+	gfx_fill(ix, y + ph - 34, tw, 1, hc.line);
+	uint32_t hz = tx && v->ch.tx_hz ? v->ch.tx_hz : p->rx_hz;
+	sb_init(&b, buf, sizeof buf);
+	sb_freq(&b, hz);
+	hud_text(14, ix, y + ph - 21, buf, tx ? hc.tx : sel ? hc.prim : hc.dim, HL, tw * 2 / 3);
+	hud_text(11, ix + tw, y + ph - 21, ui_mode_name(p->mode), hc.dim, HR, tw / 3);
+	hu_signal(ix + iw - mw / 2 + 2, y + 30 + (ph - 34) / 2, 25, 5, tx, rx, p->rssi_dbm, "", false);
+}
+
+static void hud_home_dual(const radio_view_t *v, const ui_state_t *s)
+{
+	int top = HUD_BODY_Y + 2, bot = HUD_BAR_Y - 2;
+	int ph = (bot - top) / 2;
+	gfx_clear(hc.bg);
+	hud_strip(v, s);
+	hud_dual_pane(v, s, 0, top, ph);
+	hud_dual_pane(v, s, 1, top + ph, ph);
+	hud_bar(s, "MENU", "*QUICK", "A/B");
+	ui_draw_banner(s);
+}
+#endif
+
+static bool hud_home(const radio_view_t *v, const ui_state_t *s)
+{
+	if (!hud_active() || !hud_home_ok(v))
+		return false;
+#if CONFIG_DUAL_WATCH
+	if (s->dual.on) {
+		hud_home_dual(v, s);
+		return true;
+	}
+#endif
+	hud_home_single(v, s);
+	return true;
+}
+
+// ---- lists: the menu and every submenu -----------------------------------------------------------------------------
+
+static bool hud_list(const radio_view_t *v, const ui_state_t *s, const ui_list_t *l)
+{
+	if (!hud_active() || l->body != NULL || l->header != NULL)
+		return false;	// text pages and search results keep their own layout
+	int w = gfx_width();
+	int top = HUD_BODY_Y + 2, bot = HUD_BAR_Y - 2;
+	int rowh = 48, rows = (bot - top) / rowh;
+	if (rows < 1)
+		rows = 1;
+	gfx_clear(hc.bg);
+	hud_strip(v, s);
+	uint16_t first = l->top != NULL ? *l->top : 0;
+	if (l->focus < first)
+		first = l->focus;
+	if (l->focus >= first + rows)
+		first = (uint16_t)(l->focus - rows + 1);
+	if (first + rows > l->count)
+		first = (uint16_t)(l->count > rows ? l->count - rows : 0);
+	if (l->top != NULL)
+		*l->top = first;
+	if (l->count == 0 && l->empty != NULL)
+		hud_text(14, w / 2, top + 20, l->empty, hc.dim, HC, w - 24);
+	for (int r = 0; r < rows && first + r < l->count; r++) {
+		uint16_t i = (uint16_t)(first + r);
+		ui_item_t it;
+		it.label[0] = it.value[0] = 0;
+		it.num = 0;
+		it.flags = 0;
+		l->item(i, &it);
+		int y = top + r * rowh;
+		bool focus = i == l->focus && !(it.flags & UI_ITEM_INFO);
+		bool edit = focus && (it.flags & UI_ITEM_EDIT);
+		color_t face = focus ? (edit ? hc.amber : hc.prim) : hc.panel;
+		color_t fg = focus ? hc.ink : (it.flags & UI_ITEM_DIM) ? hc.line : (it.flags & UI_ITEM_WARN) ? hc.amber : hc.white;
+		color_t vfg = focus ? hc.ink : (it.flags & UI_ITEM_TEMP) ? hc.amber : hc.dim;
+		hu_panel(HUD_PAD, y, w - 2 * HUD_PAD, rowh, 10, HU_TL | HU_BR, face, focus ? hc.bright : hc.dim, focus ? 2 : 1);
+		int cy = y + (rowh - 4) / 2;
+		int lx = HUD_PAD + 12;
+		if (it.num) {
+			char num[3] = { '0', it.num, 0 };
+			lx += hud_text(11, lx, cy, num, focus ? hc.ink : hc.prim, HL, 30) + 10;
+		}
+		static char label[48], val[48];
+		hud_upper(label, sizeof label, it.label);
+		if (edit) {
+			sbuf_t b;
+			sb_init(&b, val, sizeof val);
+			sb_chr(&b, '<');
+			sb_str(&b, it.value);
+			sb_chr(&b, '>');
+		} else {
+			hud_upper(val, sizeof val, it.value);
+		}
+		int right = w - HUD_PAD - 16, avail = right - lx;
+		int vw = val[0] ? hud_text(14, right, cy, val, vfg, HR, avail / 2) + 10 : 0;
+		hud_text(18, lx, cy, label, fg, HL, avail - vw);
+	}
+	const char *title = l->name != NULL ? l->name : l->prefix;
+	static char tt[40];
+	tt[0] = 0;
+	if (title != NULL)
+		hud_upper(tt, sizeof tt, title);
+	hud_bar(s, "OK", tt, "BACK");
+	ui_draw_banner(s);
+	return true;
+}
+
+// ---- Quick settings -------------------------------------------------------------------------------------------------
+
+static bool hud_quick(const radio_view_t *v, const ui_state_t *s)
+{
+	if (!hud_active())
+		return false;
+	int w = gfx_width();
+	int top = HUD_BODY_Y + 2, bot = HUD_BAR_Y - 2;
+	int tw = (w - 2 * HUD_PAD) / 3, th = (bot - top) / 3;
+	gfx_clear(hc.bg);
+	hud_strip(v, s);
+	for (int i = 0; i < UI_QUICK_TILES; i++) {
+		int x = HUD_PAD + (i % 3) * tw, y = top + (i / 3) * th;
+		char label[64], value[24];
+		static char up[64], shown[16];
+		bool ok = ui_quick_tile(i, v, s, label, sizeof label, value, sizeof value);
+		bool focus = i == s->quick_focus, edit = focus && s->quick_edit;
+		color_t face = focus ? (edit ? hc.amber : hc.prim) : hc.panel;
+		color_t fg = focus ? hc.ink : ok ? hc.white : hc.line;
+		hu_panel(x, y, tw, th, 8, HU_TL | HU_BR, face, focus ? hc.bright : hc.dim, focus ? 2 : 1);
+		sbuf_t b;
+		// the label starts with its key's digit: the digit in the corner, the name across the tile
+		const char *nm = label[0] >= '0' && label[0] <= '9' ? label + 1 : label;
+		if (nm != label) {
+			char d[2] = { label[0], 0 };
+			hud_text(11, x + 9, y + 14, d, focus ? hc.ink : hc.prim, HL, 12);
+		}
+		hud_upper(up, sizeof up, nm);
+		hud_text(11, x + 22, y + 14, up, focus ? hc.ink : hc.dim, HL, tw - 30);
+		sb_init(&b, shown, sizeof shown);
+		if (edit)
+			sb_chr(&b, '<');
+		sb_str(&b, value);
+		if (edit)
+			sb_chr(&b, '>');
+		hud_upper(up, sizeof up, shown);
+		hud_text(24, x + (tw - 3) / 2, y + th / 2 + 6, up, fg, HC, tw - 10);
+	}
+	hud_bar(s, "OK", "", "BACK");
+	ui_draw_banner(s);
+	return true;
+}
+
+// ---- the startup screen ---------------------------------------------------------------------------------------------
+
+#include "capsule_plus_version.h"
+
+static bool hud_splash(const char *board_name, const char *line1, const char *line2)
+{
+	if (!hud_active())
+		return false;
+	int w = gfx_width(), h = gfx_height(), cx = w / 2, cy = h / 2 - 30;
+	gfx_clear(hc.bg);
+	// a ring of ticks round the name, the HUD's mark
+	for (int deg = 0; deg < 360; deg += 2)
+		gfx_pixel(cx + hu_cos(deg) * 70 / 255, cy + hu_sin(deg) * 70 / 255, hc.line);
+	for (int deg = 0; deg < 360; deg += 15) {
+		int cs = hu_cos(deg), sn = hu_sin(deg), k0 = deg % 90 ? 73 : 72, k1 = deg % 90 ? 76 : 80;
+		for (int k = k0; k <= k1; k++)
+			gfx_pixel(cx + cs * k / 255, cy + sn * k / 255, deg % 90 ? hc.dim : hc.prim);
+	}
+	hu_corner(cx - 96, cy - 74, 1, 1, 18, hc.prim);
+	hu_corner(cx + 95, cy - 74, -1, 1, 18, hc.prim);
+	hu_corner(cx - 96, cy + 73, 1, -1, 18, hc.prim);
+	hu_corner(cx + 95, cy + 73, -1, -1, 18, hc.prim);
+	hud_text(24, cx, cy - 6, "CAPSULE+", hc.prim, HC, w - 40);
+	hud_text(11, cx, cy + 20, strcmp(CAPSULE_PLUS_VERSION, "dev") ? "V" CAPSULE_PLUS_VERSION : "TEST BUILD", hc.dim, HC, w - 40);
+	// the owner's lines (the CPS boot text)
+	int y = cy + 104;
+	if (line1 != NULL && line1[0]) {
+		hud_text(18, cx, y, line1, hc.white, HC, w - 12);
+		y += 26;
+	}
+	if (line2 != NULL && line2[0])
+		hud_text(14, cx, y, line2, hc.white, HC, w - 12);
+	hud_text(11, cx, h - 14, board_name, hc.dim, HC, w - 12);
+	return true;
+}

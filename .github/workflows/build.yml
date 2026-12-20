@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Capsule+ (W5ADH)
+# Builds the Capsule+ test image for the DM-32UV on every push (tools/build.py), in the public C-SKY compiler image.
+# The image, its manifest, SHA256SUMS and the license texts are the run's artifact ("capsule-plus-dm32"): download it
+# from the run's page. Nothing is published as a release.
+name: Build
+
+on:
+  push:
+    paths-ignore: ['**.md', 'emulator/**']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version shown on the radio (default: dev, a test build)"
+        required: false
+
+jobs:
+  dm32:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    container:
+      image: ghcr.io/radiofoundry/rfoundry-csky-gcc14:20261011b
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        env:
+          VERSION: ${{ github.event.inputs.version || 'dev' }}
+        run: |
+          git config --global --add safe.directory '*'
+          csky-elf-gcc --version | head -1
+          python3 tools/build.py --board dm32 --version "$VERSION" --jobs 4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: capsule-plus-dm32
+          path: dist/
+          if-no-files-found: error

@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Capsule+ (W5ADH)
+"""Build Capsule+ for a radio.
+
+    python3 tools/build.py [--board dm32] [--version 0.1] [--jobs N] [--tree build/rf] [--out dist]
+
+1. Fetches the base firmware source at the commit pinned in base.lock into --tree (a dedicated directory, reset to
+   that commit on every build, so the image is the pin plus Capsule+ and nothing else).
+2. Copies Capsule+'s own files (src/) over it and applies its patches (patches/*.patch, in name order).
+3. Writes the release number into core/ui/capsule_plus_version.h.
+4. Builds with make (csky-elf-gcc on PATH: the C-SKY build image, see .github/workflows/build.yml).
+5. Packages the codec-less image and its manifest into --out as capsule-plus-<board>-<version>.bin / .json, with
+   SHA256SUMS and the license texts. Flashing it keeps the radio's own codec.
+
+Never opens a serial port and never touches a radio.
+"""
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def run(*args, cwd=None):
+    print('+', ' '.join(str(a) for a in args), flush=True)
+    subprocess.run([str(a) for a in args], check=True, cwd=cwd)
+
+
+def out(*args, cwd=None):
+    return subprocess.run([str(a) for a in args], check=True, cwd=cwd, capture_output=True, text=True).stdout.strip()
+
+
+def lock():
+    values = {}
+    for line in (ROOT / 'base.lock').read_text().splitlines():
+        line = line.strip()
+        if line and not line.startswith('#') and '=' in line:
+            k, v = line.split('=', 1)
+            values[k.strip()] = v.strip()
+    return values['url'], values['commit']
+
+
+def prepare(tree, version):
+    url, pin = lock()
+    if not (tree / '.git').exists():
+        tree.mkdir(parents=True, exist_ok=True)
+        if any(tree.iterdir()):
+            sys.exit(f'{tree} is not empty: choose a separate build tree')
+        run('git', 'init', '-q', tree)
+        run('git', 'config', 'core.autocrlf', 'false', cwd=tree)
+        run('git', 'remote', 'add', 'origin', url, cwd=tree)
+        run('git', 'fetch', '-q', '--depth=1', 'origin', pin, cwd=tree)
+        run('git', 'checkout', '-q', '--detach', pin, cwd=tree)
+    if out('git', 'rev-parse', 'HEAD', cwd=tree) != pin:
+        sys.exit(f'{tree} is not at {pin}: remove it and build again')
+    run('git', 'reset', '-q', '--hard', pin, cwd=tree)
+    run('git', 'clean', '-q', '-fdx', '-e', 'build/', cwd=tree)
+    # Capsule+'s own files, then its changes to the base's
+    shutil.copytree(ROOT / 'src', tree, dirs_exist_ok=True)
+    for patch in sorted((ROOT / 'patches').glob('*.patch')):
+        run('git', 'apply', '--binary', patch, cwd=tree)
+    hdr = tree / 'core/ui/capsule_plus_version.h'
+    hdr.write_text(hdr.read_text().replace('#define CAPSULE_PLUS_VERSION "dev"',
+                                           '#define CAPSULE_PLUS_VERSION "%s"' % version))
+    run('git', 'submodule', 'update', '--init', '--depth=1', 'third_party/FreeRTOS-Kernel', cwd=tree)
+
+
+def package(tree, board, version, dist):
+    dist.mkdir(parents=True, exist_ok=True)
+    tmp = tree / 'build' / 'release'
+    if tmp.exists():
+        shutil.rmtree(tmp)
+    commit = out('git', 'rev-parse', 'HEAD', cwd=ROOT) if (ROOT / '.git').exists() else out('git', 'rev-parse', 'HEAD', cwd=tree)
+    run('python3', 'tools/release.py', '--board', board, '--version', 'v' + version, '--git', commit,
+        '--bin', f'build/{board}/rfoundry_{board}.bin', '--out', tmp, cwd=tree)
+    sums = []
+    for src in sorted(tmp.iterdir()):
+        if src.name == 'SHA256SUMS':
+            continue
+        name = 'capsule-plus-%s-%s%s' % (board, version, src.suffix)
+        data = src.read_bytes()
+        if src.suffix == '.json':
+            man = json.loads(data)
+            old_bin = next((p.name for p in tmp.iterdir() if p.suffix == '.bin'), None)
+            text = json.dumps(man, indent=1)
+            if old_bin:
+                text = text.replace(old_bin, 'capsule-plus-%s-%s.bin' % (board, version))
+            data = (text + '\n').encode()
+        (dist / name).write_bytes(data)
+        sums.append('%s  %s\n' % (hashlib.sha256(data).hexdigest(), name))
+    (dist / 'SHA256SUMS').write_text(''.join(sums))
+    # the license texts go with the image: Capsule+'s, the base firmware's (MIT, its copyright notice) and the font's
+    shutil.copy(ROOT / 'LICENSE', dist / 'LICENSE-Capsule-Plus.txt')
+    shutil.copy(tree / 'LICENSE', dist / 'LICENSE-base-firmware.txt')
+    shutil.copy(ROOT / 'fonts' / 'OFL.txt', dist / 'LICENSE-Michroma-OFL.txt')
+    for f in sorted(dist.iterdir()):
+        print('  %-44s %8d' % (f.name, f.stat().st_size))
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--board', default='dm32', help='the radio (dm32: Baofeng DM-32UV)')
+    ap.add_argument('--version', default='dev', help='the release number, e.g. 0.1 (default: dev, a test build)')
+    ap.add_argument('--tree', type=Path, default=ROOT / 'build' / 'rf', help='dedicated build directory')
+    ap.add_argument('--out', type=Path, default=ROOT / 'dist')
+    ap.add_argument('--jobs', type=int, default=os.cpu_count() or 2)
+    ap.add_argument('--prepare-only', action='store_true', help='set up the source tree, build nothing')
+    args = ap.parse_args()
+    if not re.fullmatch(r'dev|[0-9]+\.[0-9]+(\.[0-9]+)?(-[a-z0-9]+)?', args.version):
+        ap.error('--version: a release number like 0.1 or 0.1.2')
+    tree = args.tree.resolve()
+    prepare(tree, args.version)
+    if args.prepare_only:
+        return
+    run('make', '-j%d' % args.jobs, 'BOARD=' + args.board, 'all', cwd=tree)
+    package(tree, args.board, args.version, args.out.resolve())
+
+
+if __name__ == '__main__':
+    main()

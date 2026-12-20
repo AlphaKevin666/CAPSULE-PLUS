@@ -1,0 +1,464 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Capsule+ emulator</title>
+<meta name="claude:search" content="An interactive emulator previewing the Capsule+ sci-fi HUD interface for a handheld DMR radio. Use the radio's keys or your keyboard to see the talkgroup and last heard station while listening, who is transmitting while receiving (callsign or DMR ID, name and location, with a circular signal meter), a two-window dual watch screen, and the menus and settings, and switch between six Visual styles. Chamfered panels, rings and segmented meters set in the Michroma font, like a futuristic dashboard.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Michroma&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#04080f;--ink:#dfe9f2;--dim:#7d8c9c;--line:#1a2633;--acc:#29D8EC}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:radial-gradient(ellipse at 30% 20%,#0b1a2b 0,#04080f 60%) fixed;color:var(--ink);font:16px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:clip;min-height:100vh}
+h1,h2,.mi{font-family:Michroma,sans-serif;font-weight:400}
+button{font:inherit;color:inherit;cursor:pointer}
+button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+header{max-width:1100px;margin:0 auto;padding:28px 20px 8px}
+h1{font-size:clamp(28px,5vw,44px);line-height:1.05;margin:0;letter-spacing:.02em}
+header p{margin:8px 0 0;color:var(--dim);max-width:62ch}
+main{max-width:1100px;margin:0 auto;padding:16px 20px 48px;display:flex;flex-wrap:wrap;gap:32px;align-items:flex-start;justify-content:center}
+.radio{flex:none;width:min(560px,100%);background:linear-gradient(160deg,#2a2d33,#121418 55%,#0b0c0f);border-radius:38px 38px 30px 30px;padding:26px 26px 22px;box-shadow:0 30px 60px #0009,inset 0 1px 0 #ffffff22,inset 0 -2px 0 #0008;position:relative}
+.radio::before{content:"";position:absolute;left:-10px;top:150px;width:10px;height:110px;border-radius:6px 0 0 6px;background:linear-gradient(90deg,#1c1e22,#2c2f35)}
+.bezel{background:#000;border-radius:14px;padding:14px;box-shadow:inset 0 0 0 2px #2b2f36,inset 0 4px 14px #000}
+canvas{display:block;width:100%;height:auto;aspect-ratio:3/4;image-rendering:pixelated;border-radius:3px}
+.brand{display:flex;justify-content:space-between;align-items:center;color:#8a929e;font-size:11px;letter-spacing:.18em;margin:14px 6px 12px}
+.keys{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px}
+.k{background:linear-gradient(#2b2e34,#1a1c20);border:1px solid #3a3e46;border-radius:12px;min-height:52px;font-family:Michroma,sans-serif;font-size:12px;letter-spacing:.08em;color:#c9d2dc;box-shadow:0 3px 0 #08090b;transition:transform .05s}
+.k:active,.k.on{transform:translateY(2px);box-shadow:0 1px 0 #08090b}
+.k.ptt{grid-column:1/-1;background:linear-gradient(#3a1c1c,#241111);border-color:#5a2a2a;color:#ffb3a6}
+.side{flex:1 1 300px;max-width:420px}
+.side h2{font-size:15px;letter-spacing:.06em;margin:0 0 12px}
+.card{border:1px solid var(--line);background:#07101acc;border-radius:14px;padding:18px;margin-bottom:18px}
+.styles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.sw{display:flex;align-items:center;gap:10px;min-height:48px;padding:8px 10px;border-radius:10px;border:1px solid #1d2a38;background:#0a1521;text-align:left;font-family:Michroma,sans-serif;font-size:11px;letter-spacing:.05em}
+.sw[aria-pressed=true]{border-color:var(--acc);box-shadow:inset 0 0 0 1px var(--acc)}
+.chips{display:flex;gap:3px;flex:none}.chips i{width:10px;height:22px;border-radius:2px;display:block}
+.demo{display:flex;flex-wrap:wrap;gap:8px}
+.btn{min-height:44px;padding:0 16px;border-radius:10px;border:1px solid #24405a;background:#0c1c2c;font-size:14px}
+dl{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;margin:0;font-size:14px}
+dt{font-family:Michroma,sans-serif;font-size:11px;color:var(--acc);padding-top:3px}dd{margin:0;color:var(--dim)}
+.note{font-size:13px;color:var(--dim);margin:10px 0 0}
+</style>
+<header>
+<h1>Capsule+</h1>
+<p>HUD interface preview for the DM-32UV, drawn at the radio's real 240 × 320 resolution in Michroma. Channel, caller and signal data are samples.</p>
+</header>
+<main>
+<section class="radio" aria-label="Emulated radio">
+<div class="bezel"><canvas id="scr" width="240" height="320" aria-label="Radio screen"></canvas></div>
+<div class="brand mi"><span>DM-32UV</span><span>CAPSULE+</span></div>
+<div class="keys">
+<button class="k" id="kMenu">MENU</button>
+<button class="k" id="kUp" aria-label="Up">▲</button>
+<button class="k" id="kBack">BACK</button>
+<button class="k" id="kSk1">SK1</button>
+<button class="k" id="kDn" aria-label="Down">▼</button>
+<button class="k" id="kSk2">SK2</button>
+<button class="k ptt" id="kPtt">PTT · HOLD</button>
+</div>
+</section>
+<aside class="side">
+<div class="card">
+<h2>Visual style</h2>
+<div class="styles" id="styles"></div>
+<p class="note">Also on the radio under Menu › Settings › Display › Visual style.</p>
+</div>
+<div class="card">
+<h2>Try it</h2>
+<div class="demo">
+<button class="btn" id="dCall">Incoming call</button>
+<button class="btn" id="dUnk">Caller not in database</button>
+<button class="btn" id="dHome">Home screen</button>
+<button class="btn" id="dDual">Dual watch on / off</button>
+<button class="btn" id="dStyle">Style menu</button>
+</div>
+</div>
+<div class="card">
+<h2>Keys</h2>
+<dl>
+<dt>MENU</dt><dd>Open the menu, select. Keyboard: Enter</dd>
+<dt>BACK</dt><dd>Back out. Keyboard: Esc</dd>
+<dt>LOG</dt><dd>During a call, the left key saves the caller to the Logbook</dd>
+<dt>▲ ▼</dt><dd>Move, or change channel on the home screen. Keyboard: arrows</dd>
+<dt>PTT</dt><dd>Hold to transmit. Keyboard: hold Space</dd>
+<dt>SK1</dt><dd>Scan on and off</dd>
+<dt>SK2</dt><dd>Dual / single watch</dd>
+<dt>A / B</dt><dd>In dual watch, BACK switches the active side; ▲ ▼ change that side's channel. In the preview, the first caller comes in on A and the caller not in the database on B</dd>
+</dl>
+</div>
+</aside>
+</main>
+
+<script>
+{
+const STY = [
+  {n:'VECTOR',  bg:'#050E1A',pn:'#08182A',p:'#29D8EC',b:'#7DF3FF',d:'#1B6576',k:'#0E3443',w:'#E8FCFF',a:'#29D8EC',rx:'#4CFF8A',tx:'#FF4D5E',fx:'grid'},
+  {n:'CORE',    bg:'#070604',pn:'#140D05',p:'#FFA41C',b:'#FFD27A',d:'#7A4C12',k:'#2A1A08',w:'#FFF1D6',a:'#FFA41C',rx:'#7CFF6B',tx:'#FF4D3A',fx:''},
+  {n:'TERMINAL',bg:'#020A04',pn:'#06160A',p:'#2FE36A',b:'#A6FFC0',d:'#17733A',k:'#0B2E16',w:'#E6FFEE',a:'#2FE36A',rx:'#B8FF7A',tx:'#FF5A4A',fx:'scan'},
+  {n:'MONO',    bg:'#111318',pn:'#1A1D24',p:'#EEF1F6',b:'#FFFFFF',d:'#6A707E',k:'#2A2E37',w:'#FFFFFF',a:'#EEF1F6',rx:'#5CFF8F',tx:'#FF5A5A',fx:''},
+  {n:'STEEL',   bg:'#09090A',pn:'#1B1C1F',p:'#F5A623',b:'#FFC861',d:'#8D939C',k:'#2C2E33',w:'#ECEFF3',a:'#F5A623',rx:'#5CFF8F',tx:'#FF4D4D',fx:''},
+  {n:'TOUCH',   bg:'#0B1620',pn:'#102331',p:'#3FC6D8',b:'#9BEAF4',d:'#24697A',k:'#163746',w:'#E9FAFD',a:'#FF8A2A',rx:'#5CFF8F',tx:'#FF4D4D',fx:'grid'},
+];
+const cv = document.getElementById('scr'), x = cv.getContext('2d');
+const W = 240, H = 320;
+let si = 0; try { si = Math.max(0, STY.findIndex(s => s.n === localStorage.getItem('cplus-style'))); } catch (e) {}
+let S = STY[si];
+
+const CH = [
+  {n:'N TEXAS RPT', f:'443.0750', off:'+5.000', cc:1, tg:'3100', tgn:'UNITED STATES', zone:'NORTH TEXAS'},
+  {n:'OKC METRO',   f:'444.6500', off:'+5.000', cc:3, tg:'3140', tgn:'OKLAHOMA',      zone:'NORTH TEXAS'},
+  {n:'TX STATEWIDE',f:'442.3250', off:'+5.000', cc:1, tg:'3148', tgn:'TEXAS',         zone:'NORTH TEXAS'},
+  {n:'SIMPLEX 1',   f:'441.0000', off:'0.000',  cc:1, tg:'99',   tgn:'SIMPLEX',       zone:'NORTH TEXAS'},
+  {n:'WORLDWIDE',   f:'443.0750', off:'+5.000', cc:1, tg:'91',   tgn:'WORLDWIDE',     zone:'NORTH TEXAS'},
+];
+const st = { scr:'home', ch:0, stack:[], tx:false, scan:false, dual:false, chB:1, side:'A', call:null, last:{cs:'N5ABC', name:'ROBERT', loc:'OKLAHOMA CITY, OK', id:'3140123', end:-120000}, toast:'', toastT:0, opts:{'BIG CLOCK':false,'AUTO NIGHT STYLE':false} };
+
+const MY = {cs:'W5ADH', name:'TG 3100 UNITED STATES', loc:'', id:'—'};
+const CALLERS = [
+  {cs:'N5ABC', name:'ROBERT', loc:'OKLAHOMA CITY, OK', id:'3140123'},
+  {cs:'', name:'', loc:'', id:'3148277'},
+];
+const MENUS = {
+  main:{t:'MAIN MENU', items:['CONTACTS','ZONES','RECENT','FAVORITES','SCAN','MESSAGES','LAST HEARD','LOGBOOK','SETTINGS'], go:{SETTINGS:'settings'}},
+  settings:{t:'SETTINGS', items:['RADIO','DISPLAY','KEYS','GPS','ABOUT'], go:{DISPLAY:'display'}},
+  display:{t:'DISPLAY', items:['VISUAL STYLE','BRIGHTNESS','BIG CLOCK','AUTO NIGHT STYLE','BACKLIGHT'], go:{'VISUAL STYLE':'style'}},
+  style:{t:'VISUAL STYLE', items:STY.map(s => s.n), go:{}},
+};
+
+/* ---------- drawing helpers ---------- */
+function path(X, Y, w, h, c, cut) {
+  const [a, b, d, e] = cut.map(k => k ? c : 0);
+  x.beginPath();
+  x.moveTo(X + a, Y); x.lineTo(X + w - b, Y); x.lineTo(X + w, Y + b); x.lineTo(X + w, Y + h - d);
+  x.lineTo(X + w - d, Y + h); x.lineTo(X + e, Y + h); x.lineTo(X, Y + h - e); x.lineTo(X, Y + a); x.closePath();
+}
+function box(X, Y, w, h, c, cut, fill, line, lw = 1) {
+  if (fill) { path(X, Y, w, h, c, cut); x.fillStyle = fill; x.fill(); }
+  if (line) { path(X + .5, Y + .5, w - 1, h - 1, c, cut); x.strokeStyle = line; x.lineWidth = lw; x.stroke(); }
+}
+function hx(h) { h = h.slice(1); return [0, 2, 4].map(i => parseInt(h.substr(i, 2), 16)); }
+function mix(a, b, t) { const A = hx(a), B = hx(b); return '#' + A.map((v, i) => Math.round(v + (B[i] - v) * t).toString(16).padStart(2, '0')).join(''); }
+// raised panel: two-step drop shadow, dark side wall, top-lit face, inner rim, outline, lit top edge
+function deep(X, Y, w, h, c, cut, line, lw = 1, fill) {
+  fill = fill || S.pn;
+  path(X + 6, Y + 6, w, h, c, cut); x.fillStyle = 'rgba(0,0,0,.35)'; x.fill();
+  path(X + 3, Y + 4, w, h, c, cut); x.fillStyle = 'rgba(0,0,0,.65)'; x.fill();
+  path(X + 1, Y + 3, w, h - 1, c, cut); x.fillStyle = mix(line || fill, '#000000', .55); x.fill();
+  path(X, Y, w, h - 2, c, cut);
+  const g = x.createLinearGradient(0, Y, 0, Y + h);
+  g.addColorStop(0, mix(fill, S.p, .3)); g.addColorStop(.12, mix(fill, S.p, .12)); g.addColorStop(.5, fill); g.addColorStop(1, mix(fill, '#000000', .55));
+  x.fillStyle = g; x.fill();
+  path(X + 3.5, Y + 3.5, w - 7, h - 9, Math.max(1, c - 3), cut); x.strokeStyle = 'rgba(0,0,0,.45)'; x.lineWidth = 1; x.stroke();
+  path(X + 2.5, Y + 2.5, w - 5, h - 7, Math.max(1, c - 2), cut); x.strokeStyle = mix(fill, S.p, .3); x.lineWidth = 1; x.stroke();
+  if (line) {
+    path(X + .5, Y + .5, w - 1, h - 3, c, cut); x.strokeStyle = line; x.lineWidth = lw; x.stroke();
+    ln([[X + (cut[0] ? c : 0) + 2, Y + 1.5], [X + w - (cut[1] ? c : 0) - 2, Y + 1.5]], mix(line, '#ffffff', .6), 1.5);
+  }
+}
+function rect(X, Y, w, h, col) { x.fillStyle = col; x.fillRect(X, Y, w, h); }
+function ln(pts, col, lw = 1) { x.beginPath(); pts.forEach(([a, b], i) => i ? x.lineTo(a, b) : x.moveTo(a, b)); x.strokeStyle = col; x.lineWidth = lw; x.stroke(); }
+function font(px, ls) { x.font = px + 'px Michroma'; x.letterSpacing = (ls || 0) + 'px'; }
+function T(s, X, Y, px, col, al = 'left', ls = 0, maxW = 0) {
+  font(px, ls);
+  if (maxW) while (px > 6 && x.measureText(s).width > maxW) font(--px, ls);
+  x.fillStyle = col; x.textAlign = al; x.textBaseline = 'top'; x.fillText(s, X, Y);
+  x.strokeStyle = col; x.lineWidth = Math.max(.55, px * .07); x.lineJoin = 'round'; x.strokeText(s, X, Y);
+  return x.measureText(s).width;
+}
+function segs(X, Y, w, h, n, on, col, off, gap = 2, vert = false) {
+  if (vert) { const sh = (h - gap * (n - 1)) / n; for (let i = 0; i < n; i++) rect(X, Math.round(Y + h - (i + 1) * sh - i * gap), w, Math.round(sh), i < on ? col : off); }
+  else { const sw = (w - gap * (n - 1)) / n; for (let i = 0; i < n; i++) rect(Math.round(X + i * (sw + gap)), Y, Math.round(sw), h, i < on ? col : off); }
+}
+function arc(cx, cy, r, a0, a1, col, lw) { x.beginPath(); x.arc(cx, cy, r, a0 * Math.PI / 180, a1 * Math.PI / 180); x.strokeStyle = col; x.lineWidth = lw; x.stroke(); }
+function ticks(cx, cy, r0, r1, a0, a1, n, col, lw = 1) {
+  for (let i = 0; i <= n; i++) { const a = (a0 + (a1 - a0) * i / n) * Math.PI / 180; ln([[cx + r0 * Math.cos(a), cy + r0 * Math.sin(a)], [cx + r1 * Math.cos(a), cy + r1 * Math.sin(a)]], col, lw); }
+}
+function chev(X, Y, h, n, col, left = false, gap = 6, lw = 1.5) {
+  for (let i = 0; i < n; i++) { const xx = X + i * gap; left ? ln([[xx + h / 2, Y], [xx, Y + h / 2], [xx + h / 2, Y + h]], col, lw) : ln([[xx, Y], [xx + h / 2, Y + h / 2], [xx, Y + h]], col, lw); }
+}
+function hatch(X, Y, w, h, col, step = 5) {
+  x.save(); x.beginPath(); x.rect(X, Y, w, h); x.clip();
+  for (let i = -h; i < w; i += step) ln([[X + i, Y + h], [X + i + h, Y]], col, 1.4);
+  x.restore();
+}
+function brackets(X, Y, w, h, l, col, lw = 1.5) {
+  ln([[X, Y + l], [X, Y], [X + l, Y]], col, lw); ln([[X + w - l, Y], [X + w, Y], [X + w, Y + l]], col, lw);
+  ln([[X, Y + h - l], [X, Y + h], [X + l, Y + h]], col, lw); ln([[X + w - l, Y + h], [X + w, Y + h], [X + w, Y + h - l]], col, lw);
+}
+
+/* ---------- shared chrome ---------- */
+function backdrop() {
+  rect(0, 0, W, H, S.bg);
+  if (S.fx === 'grid') { for (let i = 0; i < W; i += 16) rect(i, 0, 1, H, S.pn); for (let j = 0; j < H; j += 16) rect(0, j, W, 1, S.pn); }
+}
+function scanlines() { if (S.fx === 'scan') { x.globalAlpha = .18; for (let j = 0; j < H; j += 2) rect(0, j, W, 1, '#000'); x.globalAlpha = 1; } }
+function topbar() {
+  deep(4, 4, 232, 22, 7, [1, 0, 1, 0], S.d);
+  if (st.tx) { box(10, 8, 30, 14, 4, [1, 0, 1, 0], S.tx); T('TX', 25, 11, 7, S.bg, 'center'); }
+  else if (st.call) { box(10, 8, 30, 14, 4, [1, 0, 1, 0], S.rx); T('RX', 25, 11, 7, S.bg, 'center'); }
+  else T('DMR', 12, 10, 9, S.p);
+  T(st.scan ? 'SCAN' : 'TS1', 48, 12, 7, st.scan ? S.a : S.d);
+  [1, 1, 1, 1, 0].forEach((on, i) => rect(110 + i * 6, 20 - (i + 1) * 2.4 | 0, 4, (i + 1) * 2.4 | 0, on ? S.p : S.k));
+  segs(162, 10, 30, 9, 5, 4, S.p, S.k, 1.5); rect(193, 12, 2, 5, S.p);
+  T('84', 228, 10, 9, S.w, 'right');
+}
+function softkeys(l, r) {
+  if (l) { deep(4, 288, 84, 26, 8, [1, 0, 1, 0], S.p, 1.2, S.k); T(l, 46, 297, 9, S.b, 'center', 0, 70); }
+  if (r) { deep(152, 288, 84, 26, 8, [0, 1, 0, 1], S.p, 1.2, S.k); T(r, 194, 297, 9, S.b, 'center', 0, 70); }
+  chev(100, 296, 10, 3, S.d); chev(124, 296, 10, 3, S.d, true);
+}
+function ago(end) {
+  const s = Math.max(0, (now - end) / 1000 | 0);
+  return s < 10 ? 'JUST NOW' : s < 60 ? s + 'S AGO' : (s / 60 | 0) + 'M AGO';
+}
+// circular signal meter: segments climb clockwise around the ring
+function meter(cx, cy, r, lvl, col, big, sub, full = true) {
+  const n = 20, a0 = 135, seg = 270 / n, on = Math.round(lvl * n);
+  ticks(cx, cy, r + 6, r + 9, a0, a0 + 270, 10, S.d);
+  for (let i = 0; i < n; i++) arc(cx, cy, r, a0 + i * seg + 1.6, a0 + (i + 1) * seg - 1.6, i < on ? col : S.k, full ? 8 : 6);
+  arc(cx, cy, r - 8, 0, 360, S.d, 1);
+  T(big, cx, cy - (full ? 10 : 7), full ? 13 : 10, big === '--' ? S.d : S.w, 'center', 0, 2 * r - 18);
+  T(sub, cx, cy + (full ? 7 : 5), 6, S.d, 'center', 0, 2 * r - 14);
+  if (full) T('SIGNAL', cx, cy + r - 2, 6, S.d, 'center');
+}
+
+/* ---------- home ---------- */
+function stationBlock(who, live, y) {
+  // callsign (or DMR ID), name, location inside the top window
+  const col = st.tx ? S.tx : S.rx;
+  if (who.cs) {
+    if (!st.tx) T('ID ' + who.id, 224, y, 7, S.d, 'right');
+    T(who.cs, 16, y + 12, 26, col, 'left', 1, 208);
+    T(who.name, 16, y + 46, 11, S.w, 'left', 0, 208);
+    T(who.loc, 16, y + 62, 7, S.d, 'left', 0, 208);
+  } else {
+    T('DMR ID', 224, y, 7, S.d, 'right');
+    T(who.id, 16, y + 12, 26, col, 'left', 1, 208);
+    T('NOT IN DATABASE', 16, y + 46, 9, S.d, 'left', 0, 208);
+  }
+}
+function home(t) {
+  if (st.dual) return dual(t);
+  const c = CH[st.ch], live = st.call, busy = live || st.tx;
+  backdrop(); topbar();
+  rect(6, 32, 4, 8, S.a); T('ZONE', 14, 33, 7, S.d); T(c.zone, 50, 33, 7, S.p);
+  hatch(176, 32, 58, 8, S.k);
+
+  // top window: talkgroup while listening, the station while receiving
+  const edge = st.tx ? S.tx : live ? S.rx : S.p;
+  deep(4, 46, 232, 148, 16, [1, 0, 1, 0], edge, 1.4);
+  ln([[196, 46.5], [235.5, 46.5], [235.5, 60]], S.b, 2.5); ln([[4.5, 180], [4.5, 193.5], [40, 193.5]], S.b, 2.5);
+  box(14, 54, 42, 15, 4, [1, 0, 1, 0], S.p); T('CH ' + String(st.ch + 1).padStart(2, '0'), 35, 58, 7, S.bg, 'center');
+  T(c.n, 62, 58, 8, S.w, 'left', 0, 112);
+  stateTag(180, 54, live, false);
+  ruler(16, 76, 208);
+
+  if (st.tx) { T('TRANSMITTING', 16, 88, 7, S.tx); stationBlock({...MY, name:'TG ' + c.tg + ' ' + c.tgn}, false, 88); }
+  else if (live) { T('RECEIVING', 16, 88, 7, S.rx); stationBlock(live, true, 88); }
+  else {
+    T('LISTENING', 16, 88, 7, S.p);
+    T('TS ' + 1 + '  CC ' + c.cc, 224, 88, 7, S.d, 'right');
+    T('TG ' + c.tg, 16, 100, 26, S.w, 'left', 1, 208);
+    T(c.tgn, 16, 134, 11, S.p, 'left', 0, 208);
+    T(st.scan ? 'SCANNING' : 'TALKGROUP', 16, 150, 7, S.d);
+  }
+  ln([[16, 164.5], [224, 164.5]], S.k);
+  T('RX', 16, 173, 7, S.d);
+  T(st.tx ? (+c.f + +c.off).toFixed(4) : c.f, 36, 171, 10, st.tx ? S.tx : S.p, 'left', 0, 100);
+  T('MHZ', 140, 173, 7, S.d);
+  T('PWR', 184, 173, 7, S.d); T('H', 224, 173, 7, S.a, 'right');
+
+  // bottom-left window: last heard while listening, talkgroup while busy
+  deep(4, 202, 144, 80, 10, [0, 1, 0, 1], S.d, 1.2);
+  if (busy) {
+    chev(12, 214, 12, 2, S.a, false, 6, 1.6);
+    T('TG ' + c.tg, 30, 210, 12, S.w, 'left', 0, 108);
+    T(c.tgn, 30, 229, 7, S.d, 'left', 0, 108);
+    ln([[12, 243.5], [138, 243.5]], S.k);
+    const s = live ? (now - live.t0) / 1000 | 0 : 0;
+    T('TIME', 12, 251, 7, S.d); T(live ? '00:' + String(s % 60).padStart(2, '0') : 'TX', 138, 251, 7, live ? S.rx : S.tx, 'right');
+    T('TS 1   CC ' + c.cc, 12, 266, 7, S.d, 'left', 0, 126);
+  } else {
+    const L = st.last;
+    T('LAST HEARD', 12, 210, 7, S.p); T(ago(L.end), 138, 210, 7, S.d, 'right');
+    T(L.cs || L.id, 12, 224, 13, S.w, 'left', 0, 126);
+    T(L.cs ? L.name : 'NOT IN DATABASE', 12, 245, 8, L.cs ? S.w : S.d, 'left', 0, 126);
+    if (L.loc) T(L.loc, 12, 260, 6, S.d, 'left', 0, 126);
+  }
+
+  // signal window
+  deep(152, 202, 84, 80, 10, [1, 0, 1, 0], S.d, 1.2);
+  sig(194, 244, 27, st.tx, live, t, true);
+  softkeys(live ? 'LOG' : 'MENU', 'BACK');
+}
+function stateTag(X, Y, live, small) {
+  const w = small ? 38 : 46;
+  if (st.tx && (!st.dual || small === 'act')) { box(X, Y, w, 15, 4, [0, 1, 0, 1], S.tx); T('TX', X + w / 2, Y + 4, 7, S.bg, 'center'); }
+  else if (live) { box(X, Y, w, 15, 4, [0, 1, 0, 1], S.rx); T('RX', X + w / 2, Y + 4, 7, S.bg, 'center'); }
+  else { box(X, Y, w, 15, 4, [0, 1, 0, 1], null, S.d); T('STBY', X + w / 2, Y + 4, 7, S.d, 'center'); }
+}
+function ruler(X, Y, w) {
+  ln([[X, Y + .5], [X + w, Y + .5]], S.k);
+  for (let i = 0; i <= w; i += 8) ln([[X + .5 + i, Y], [X + .5 + i, i % 32 ? Y + 3 : Y + 6]], S.d);
+}
+function sig(cx, cy, r, tx, live, t, full) {
+  if (tx) meter(cx, cy, r, 1, S.tx, 'TX', '5 W', full);
+  else if (live) { const j = Math.sin(t / 220); meter(cx, cy, r, .68 + .05 * j, S.rx, 'S9', (-79 + Math.round(j * 2)) + ' DBM', full); }
+  else meter(cx, cy, r, 0, S.p, '--', 'IDLE', full);
+}
+
+/* ---------- dual watch ---------- */
+function dual(t) {
+  backdrop(); topbar();
+  rect(6, 32, 4, 8, S.a); T('ZONE', 14, 33, 7, S.d); T(CH[st.ch].zone, 50, 33, 7, S.p);
+  T('DUAL WATCH', 234, 33, 7, S.a, 'right');
+  [['A', st.ch, 46], ['B', st.chB, 166]].forEach(([side, ci, y]) => {
+    const c = CH[ci], act = st.side === side, live = st.call && st.call.side === side ? st.call : null, tx = st.tx && act;
+    const edge = tx ? S.tx : live ? S.rx : act ? S.p : S.d;
+    deep(4, y, 232, 112, 12, side === 'A' ? [1, 0, 1, 0] : [0, 1, 0, 1], edge, act ? 1.6 : 1, act ? S.pn : mix(S.pn, S.bg, .4));
+    if (act) { side === 'A' ? ln([[200, y + .5], [235.5, y + .5], [235.5, y + 14]], S.b, 2.5) : ln([[4.5, y + 98], [4.5, y + 111.5], [40, y + 111.5]], S.b, 2.5); }
+    // side tag
+    box(12, y + 8, 18, 15, 3, [1, 0, 1, 0], act ? S.p : null, act ? null : S.d);
+    T(side, 21, y + 12, 7, act ? S.bg : S.d, 'center');
+    T('CH ' + String(ci + 1).padStart(2, '0'), 36, y + 12, 7, act ? S.p : S.d);
+    T(c.n, 78, y + 12, 7, S.w, 'left', 0, 90);
+    stateTag(186, y + 8, live, tx ? 'act' : true);
+    ruler(12, y + 28, 144);
+    const nc = tx ? S.tx : live ? S.rx : S.w;
+    if (live) {
+      T(live.cs || live.id, 12, y + 36, 16, nc, 'left', 0, 146);
+      T(live.cs ? live.name : 'NOT IN DATABASE', 12, y + 58, 8, live.cs ? S.w : S.d, 'left', 0, 146);
+      if (live.loc) T(live.loc, 12, y + 72, 6, S.d, 'left', 0, 146);
+    } else {
+      T(tx ? MY.cs : 'TG ' + c.tg, 12, y + 36, 16, tx ? S.tx : act ? S.w : mix(S.w, S.bg, .3), 'left', 0, 146);
+      T(c.tgn, 12, y + 58, 8, act ? S.p : S.d, 'left', 0, 146);
+      T('TS 1  CC ' + c.cc, 12, y + 72, 6, S.d, 'left', 0, 146);
+    }
+    ln([[12, y + 86.5], [156, y + 86.5]], S.k);
+    T(tx ? (+c.f + +c.off).toFixed(4) : c.f, 12, y + 92, 9, tx ? S.tx : act ? S.p : S.d, 'left', 0, 80);
+    T(live ? 'TG ' + c.tg : 'PWR H', 156, y + 94, 7, S.d, 'right');
+    sig(198, y + 62, 21, tx, live, t, false);
+  });
+  softkeys(st.call ? 'LOG' : 'MENU', 'A / B');
+}
+
+/* ---------- menus ---------- */
+function menu(t) {
+  const top = st.stack[st.stack.length - 1], m = MENUS[top.id];
+  backdrop(); topbar();
+  deep(4, 32, 232, 26, 8, [1, 0, 1, 0], S.p, 1.2);
+  T(m.t, 14, 40, 11, S.b, 'left', 0, 160);
+  T(String(top.sel + 1).padStart(2, '0') + '/' + String(m.items.length).padStart(2, '0'), 226, 42, 7, S.d, 'right');
+
+  const vis = 5, rowH = 44, y0 = 66;
+  if (top.sel < top.off) top.off = top.sel;
+  if (top.sel >= top.off + vis) top.off = top.sel - vis + 1;
+  for (let i = 0; i < vis; i++) {
+    const k = top.off + i; if (k >= m.items.length) break;
+    const it = m.items[k], y = y0 + i * rowH, sel = k === top.sel;
+    if (sel) deep(4, y, 220, 38, 9, [1, 0, 1, 0], S.b, 1.4, S.p);
+    else deep(4, y, 220, 38, 9, [1, 0, 1, 0], S.d, 1);
+    T(it, 34, y + 12, 12, sel ? S.bg : S.w, 'left', 0, 140);
+    T(String(k + 1).padStart(2, '0'), 12, y + 15, 7, sel ? S.bg : S.d);
+    const fg = sel ? S.bg : S.d;
+    if (top.id === 'style') {
+      const s = STY[k]; rect(183, y + 9, 30, 18, sel ? S.bg : S.k); [s.bg, s.p, s.a].forEach((c, j) => rect(184 + j * 10, y + 10, 8, 16, c));
+      if (k === si) rect(174, y + 15, 5, 6, sel ? S.bg : S.a);
+    } else if (it in st.opts) {
+      T(st.opts[it] ? 'ON' : 'OFF', 214, y + 14, 9, sel ? S.bg : (st.opts[it] ? S.a : S.d), 'right');
+    } else if (m.go[it]) chev(204, y + 12, 14, 1, fg, false, 6, 2);
+  }
+  const n = m.items.length, trk = vis * rowH - 6;
+  rect(232, y0, 2, trk, S.k);
+  const th = Math.max(16, trk * Math.min(1, vis / n)), ty = y0 + (trk - th) * (n > vis ? top.off / (n - vis) : 0);
+  rect(231, ty | 0, 4, th | 0, S.p);
+  softkeys('SELECT', 'BACK');
+}
+
+/* ---------- toast ---------- */
+function toast(t) {
+  if (!st.toast || t > st.toastT) return;
+  box(30, 140, 180, 40, 10, [1, 0, 1, 0], S.bg, S.a, 1.5);
+  T(st.toast, 120, 155, 9, S.a, 'center', 0, 164);
+}
+
+function frame(t) {
+  x.setTransform(1, 0, 0, 1, 0, 0);
+  if (st.call && now - st.call.t0 > 15000) endCall();
+  if (st.scr === 'home') home(t); else menu(t);
+  toast(t); scanlines();
+}
+
+/* ---------- input ---------- */
+let now = 0;
+function flash(s) { st.toast = s; st.toastT = now + 1300; }
+function setStyle(i) {
+  si = i; S = STY[i]; try { localStorage.setItem('cplus-style', S.n); } catch (e) {}
+  document.documentElement.style.setProperty('--acc', S.p);
+  document.querySelectorAll('.sw').forEach((b, j) => b.setAttribute('aria-pressed', j === i));
+}
+function press(k) {
+  if (st.scr === 'home') {
+    if (k === 'menu' && st.call) flash('LOGGED ' + (st.call.cs || st.call.id));
+    else if (k === 'back' && st.call) endCall();
+    else if (k === 'back' && st.dual) st.side = st.side === 'A' ? 'B' : 'A';
+    else if (st.dual && (k === 'up' || k === 'down')) { const key = st.side === 'A' ? 'ch' : 'chB'; st[key] = (st[key] + (k === 'up' ? 1 : CH.length - 1)) % CH.length; }
+    else if (k === 'menu') { st.scr = 'menu'; st.stack = [{id:'main', sel:0, off:0}]; }
+    else if (k === 'up') st.ch = (st.ch + 1) % CH.length;
+    else if (k === 'down') st.ch = (st.ch + CH.length - 1) % CH.length;
+    else if (k === 'sk1') { st.scan = !st.scan; flash(st.scan ? 'SCAN ON' : 'SCAN OFF'); }
+    else if (k === 'sk2') { st.dual = !st.dual; flash(st.dual ? 'DUAL WATCH' : 'SINGLE WATCH'); }
+  } else {
+    const top = st.stack[st.stack.length - 1], m = MENUS[top.id], it = m.items[top.sel];
+    if (k === 'up') top.sel = (top.sel + m.items.length - 1) % m.items.length;
+    else if (k === 'down') top.sel = (top.sel + 1) % m.items.length;
+    else if (k === 'back') { st.stack.pop(); if (!st.stack.length) st.scr = 'home'; }
+    else if (k === 'menu') {
+      if (top.id === 'style') { setStyle(top.sel); flash(STY[top.sel].n); }
+      else if (m.go[it]) { const id = m.go[it]; st.stack.push({id, sel: id === 'style' ? si : 0, off: 0}); }
+      else if (it in st.opts) st.opts[it] = !st.opts[it];
+      else flash('NOT IN PREVIEW');
+    }
+  }
+}
+function startCall(i) { st.call = {...CALLERS[i], t0: now, side: i ? 'B' : 'A'}; st.scr = 'home'; st.tx = false; }
+function endCall() { if (st.call) { st.last = {...st.call, end: now}; st.call = null; } }
+function ptt(on) { if (st.scr !== 'home' && on) { st.scr = 'home'; } st.tx = on; document.getElementById('kPtt').classList.toggle('on', on); }
+
+const keyMap = {kMenu:'menu', kBack:'back', kUp:'up', kDn:'down', kSk1:'sk1', kSk2:'sk2'};
+Object.entries(keyMap).forEach(([id, k]) => document.getElementById(id).addEventListener('click', () => press(k)));
+const P = document.getElementById('kPtt');
+P.addEventListener('pointerdown', e => { e.preventDefault(); ptt(true); });
+['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => P.addEventListener(ev, () => st.tx && ptt(false)));
+addEventListener('keydown', e => {
+  if (e.target.closest && e.target.closest('button') && (e.key === 'Enter' || e.key === ' ')) { if (e.key === ' ') e.preventDefault(); else return; }
+  const m = {ArrowUp:'up', ArrowDown:'down', Enter:'menu', Escape:'back', Backspace:'back'}[e.key];
+  if (m) { e.preventDefault(); press(m); }
+  if (e.key === ' ' && !e.repeat) { e.preventDefault(); ptt(true); }
+});
+addEventListener('keyup', e => { if (e.key === ' ') ptt(false); });
+
+document.getElementById('styles').innerHTML = STY.map((s, i) =>
+  `<button class="sw" aria-pressed="${i === si}" data-i="${i}"><span class="chips"><i style="background:${s.bg};box-shadow:inset 0 0 0 1px #ffffff22"></i><i style="background:${s.p}"></i><i style="background:${s.a}"></i></span>${s.n}</button>`).join('');
+document.querySelectorAll('.sw').forEach(b => b.addEventListener('click', () => setStyle(+b.dataset.i)));
+document.getElementById('dCall').addEventListener('click', () => startCall(0));
+document.getElementById('dUnk').addEventListener('click', () => startCall(1));
+document.getElementById('dHome').addEventListener('click', () => { st.scr = 'home'; });
+document.getElementById('dDual').addEventListener('click', () => { st.scr = 'home'; st.dual = !st.dual; });
+document.getElementById('dStyle').addEventListener('click', () => { st.scr = 'menu'; st.stack = [{id:'main', sel:8, off:2}, {id:'settings', sel:1, off:0}, {id:'display', sel:0, off:0}, {id:'style', sel:si, off:0}]; });
+setStyle(si);
+
+const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+function loop(t) { now = t; frame(still ? 0 : t); requestAnimationFrame(loop); }
+document.fonts.load('20px Michroma').finally(() => requestAnimationFrame(loop));
+}
+</script>
+</body>
+</html>
