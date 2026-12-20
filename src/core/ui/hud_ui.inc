@@ -2816,6 +2816,33 @@ static bool hud_quick(const radio_view_t *v, const ui_state_t *s)
 
 #include "capsule_plus_version.h"
 
+// The Capsule mark (the little radio from the Capsule logo) in this interface's colours: an amber antenna, a pill body
+// with a bright edge, its top filled and two grille lines across the bottom. About 31 by 63, centred on cx, cy
+static int hu_pill_hw(int y, int h, int r)
+{
+	int d = y < r ? r - y : y > h - 1 - r ? y - (h - 1 - r) : 0, hw = 0;
+	while ((hw + 1) * (hw + 1) + d * d <= r * r)
+		hw++;
+	return hw;
+}
+
+static void hud_capsule_icon(int cx, int cy)
+{
+	const int r = 15, h = 52, top = cy - 32, by = top + 12;
+	gfx_fill(cx - r + 4, top + 1, 4, 18, hc.amber);	// the antenna, rounded off at its tip
+	gfx_fill(cx - r + 5, top, 2, 1, hc.amber);
+	for (int y = 0; y < h; y++) {
+		int ho = hu_pill_hw(y, h, r);
+		gfx_fill(cx - ho, by + y, 2 * ho + 1, 1, hc.bright);
+		if (y < 2 || y > h - 3)
+			continue;
+		int hi = hu_pill_hw(y - 2, h - 4, r - 2);
+		gfx_fill(cx - hi, by + y, 2 * hi + 1, 1, y < 26 ? hc.prim : hc.panel);
+	}
+	for (int k = 0; k < 2; k++)
+		gfx_fill(cx - r + 8, by + 34 + 5 * k, 2 * r + 1 - 16, 2, hc.prim);
+}
+
 static bool hud_splash(const char *board_name, const char *line1, const char *line2)
 {
 	if (!hud_active())
@@ -2841,8 +2868,7 @@ static bool hud_splash(const char *board_name, const char *line1, const char *li
 			gfx_pixel(cx + cs * k / 255, cy + sn * k / 255, deg % 90 ? hc.dim : hc.prim);
 	}
 	hud_circle(cx, cy, 38, hc.prim);
-	hud_circle(cx, cy, 25, hc.line);
-	hud_text(24, cx, cy - 1, "C+", hc.bright, HC, 64);
+	hud_capsule_icon(cx, cy);
 	hu_corner(cx - 84, cy - 66, 1, 1, 14, hc.prim);
 	hu_corner(cx + 83, cy - 66, -1, 1, 14, hc.prim);
 	hu_corner(cx - 84, cy + 65, 1, -1, 14, hc.prim);
