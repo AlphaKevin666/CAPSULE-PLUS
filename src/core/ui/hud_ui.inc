@@ -29,14 +29,27 @@ static struct {
 	color_t rxd;						// a dark green: the band scope's filled trace
 } hc;
 
+// Capsule+'s behaviour (Home's keys, the Incoming RX window, the Command Center): on a colour screen of this size,
+// whichever look is chosen
 static bool hud_active(void)
 {
 	return CONFIG_UI_COLOR && gfx_bpp() != 1 && gfx_width() >= 200 && gfx_height() >= 300;
 }
 
+// Drawn in the HUD look (else the Bubble look, Settings > Display > Visual style)
+static bool hud_drawn(void)
+{
+	return hud_active() && !custom_ui_enabled();
+}
+
+#if CONFIG_UI_BUBBLE
+// The Bubble look's Capsule+ screens (bubble_plus.inc, after bubble_ui.inc)
+static bool bub_home(const radio_view_t *v, const ui_state_t *s);
+#endif
+
 static void hud_palette(void)
 {
-	if (!hud_active())
+	if (!hud_drawn())
 		return;
 	hc.bg = RGB565(5, 14, 26);
 	hc.panel = RGB565(10, 30, 50);
@@ -93,6 +106,22 @@ typedef struct {
 
 #define HUD_ALT_MAX	160	// the longest text alternates expand to
 enum { HL, HC, HR };		// text alignment
+
+#if CONFIG_UI_BUBBLE
+// The Bubble look (Settings > Display > Visual style): the HUD's primitives below hand over to these (bubble_plus.inc),
+// so every Capsule+ screen draws as bubbles in Saira lettering and the chosen colour scheme. hc then holds that
+// scheme's colours (bub_hc_map)
+static int bub_text(int px, int x, int cy, const char *s, color_t c, int align, int max_w);
+static void bub_panel(int x, int y, int w, int h, color_t face, color_t line, int lw);
+static void bub_tag(int x, int y, int w, int h, const char *word, color_t fill, color_t line, color_t ink);
+static void bub_strip(const radio_view_t *v, const ui_state_t *s);
+static void bub_bar(const ui_state_t *s, const char *left, const char *mid, const char *right);
+static int bub_title(int y, const char *name, const char *right, color_t rcol);
+static bool bub_hold;		// draw in the HUD's own shapes and lettering for now (the start-up screen)
+#define BUB_ON()	(custom_ui_enabled() && !bub_hold)
+#else
+#define BUB_ON()	false
+#endif
 
 static const hud_glyph_t *hud_glyph(const hud_face_t *fc, uint8_t c)
 {
@@ -163,6 +192,10 @@ static int hud_face(int px)
 // faces (a text's shorter alternates first), then cut with dots, to fit max_w. Returns the width drawn
 static int hud_text(int px, int x, int cy, const char *s, color_t c, int align, int max_w)
 {
+#if CONFIG_UI_BUBBLE
+	if (BUB_ON())
+		return bub_text(px, x, cy, s, c, align, max_w);
+#endif
 	static char alt[HUD_ALT_MAX], fit[64];
 	const hud_face_t *fc = NULL;
 	const char *shown = s;
@@ -280,6 +313,12 @@ static void hu_edge(int x, int y, int w, int h, int c, unsigned cut, color_t col
 // The shadow and wall take 3 pixels right and 4 down of the w x h given. face: hc.panel or a fill (the selection)
 static void hu_panel(int x, int y, int w, int h, int c, unsigned cut, color_t face, color_t line, int lw)
 {
+#if CONFIG_UI_BUBBLE
+	if (BUB_ON()) {
+		bub_panel(x, y, w, h, face, line, lw);
+		return;
+	}
+#endif
 	bool sel = face != hc.panel;
 	w -= 3;
 	h -= 4;
@@ -301,12 +340,18 @@ static void hu_panel(int x, int y, int w, int h, int c, unsigned cut, color_t fa
 // A corner bracket, the HUD's accent mark
 static void hu_corner(int x, int y, int dx, int dy, int len, color_t col)
 {
+	if (BUB_ON())
+		return;		// the HUD's accent marks: none on bubbles
 	gfx_fill(dx > 0 ? x : x - len + 1, y, len, 2, col);
 	gfx_fill(x - (dx > 0 ? 0 : 1), dy > 0 ? y : y - len + 1, 2, len, col);
 }
 
 static void hu_ruler(int x, int y, int w)
 {
+	if (BUB_ON()) {
+		gfx_fill(x, y, w, 1, hc.line);	// a plain rule on bubbles
+		return;
+	}
 	gfx_fill(x, y, w, 1, hc.line);
 	for (int i = 0; i <= w; i += 8)
 		gfx_fill(x + i, y, 1, i % 32 ? 3 : 6, hc.dim);
@@ -314,6 +359,12 @@ static void hu_ruler(int x, int y, int w)
 
 static void hu_tag(int x, int y, int w, int h, const char *word, color_t fill, color_t line, color_t ink)
 {
+#if CONFIG_UI_BUBBLE
+	if (BUB_ON()) {
+		bub_tag(x, y, w, h, word, fill, line, ink);
+		return;
+	}
+#endif
 	if (fill)
 		hu_fill(x, y, w, h, 4, HU_TR | HU_BL, fill);
 	else
@@ -425,6 +476,12 @@ static void hu_signal(int cx, int cy, int r, int thick, bool tx, bool rx, int16_
 
 static void hud_strip(const radio_view_t *v, const ui_state_t *s)
 {
+#if CONFIG_UI_BUBBLE
+	if (BUB_ON()) {
+		bub_strip(v, s);
+		return;
+	}
+#endif
 	ui_strip_draws++;
 	int w = gfx_width(), cy = HUD_PAD + HUD_STRIP_H / 2 - 1;
 	hu_panel(HUD_PAD, HUD_PAD, w - 2 * HUD_PAD, HUD_STRIP_H, 8, HU_TL | HU_BR, hc.panel, hc.dim, 1);
@@ -492,6 +549,12 @@ static void hud_strip(const radio_view_t *v, const ui_state_t *s)
 // The key bar: the left and right keys' words and an optional middle text; a toast takes the bar over
 static void hud_bar(const ui_state_t *s, const char *left, const char *mid, const char *right)
 {
+#if CONFIG_UI_BUBBLE
+	if (BUB_ON()) {
+		bub_bar(s, left, mid, right);
+		return;
+	}
+#endif
 	int w = gfx_width(), y = HUD_BAR_Y, cy = y + HUD_BAR_H / 2 - 2;
 	ui_hint_draws++;
 	if (s->toast != NULL) {
@@ -511,6 +574,10 @@ static void hud_bar(const ui_state_t *s, const char *left, const char *mid, cons
 // A screen's title band: a chevron, the name, and a note on the right (NULL: none). Returns the y below it
 static int hud_title(int y, const char *name, const char *right, color_t rcol)
 {
+#if CONFIG_UI_BUBBLE
+	if (BUB_ON())
+		return bub_title(y, name, right, rcol);
+#endif
 	int w = gfx_width(), x0 = HUD_PAD, bw = w - 2 * HUD_PAD;
 	hu_panel(x0, y, bw, 24, 8, HU_TL | HU_BR, hc.panel, hc.prim, 1);
 	hu_chev(x0 + 7, y + 10, 10, hc.prim);
@@ -522,6 +589,12 @@ static int hud_title(int y, const char *name, const char *right, color_t rcol)
 // Two bracketed soft keys, the left amber and the right cyan (a toast takes the bar as in hud_bar)
 static void hud_keys(const ui_state_t *s, const char *left, const char *right)
 {
+#if CONFIG_UI_BUBBLE
+	if (BUB_ON()) {
+		bub_bar(s, left, "", right);
+		return;
+	}
+#endif
 	if (s->toast != NULL) {
 		hud_bar(s, "", NULL, "");
 		return;
@@ -2457,11 +2530,81 @@ static void hud_cmd_key(int x, int y, int pw, int ph, char digit, const char *wo
 	hu_panel(x, y, pw, ph, 8, HU_TL | HU_BR, hc.panel, live ? hc.prim : hc.line, 1);
 	char d[2] = { digit, 0 };
 	int bs = ph - 22, bx = x + 7, by = y + (ph - 4 - bs) / 2;
-	hu_fill(bx, by, bs, bs, 4, HU_TR | HU_BL, live ? hc.prim : hc.line);
+	color_t key = BUB_ON() ? hc.amber : hc.prim;	// the Bubble look: its selection colour, which its ink reads on
+	hu_fill(bx, by, bs, bs, 4, HU_TR | HU_BL, live ? key : hc.line);
 	hud_text(18, bx + bs / 2, by + bs / 2, d, hc.ink, HC, bs);
 	int tx = bx + bs + 8, tw = x + pw - 10 - tx;
 	hud_text(14, tx, y + 15, word, live ? hc.white : hc.dim, HL, tw);
 	hud_text(11, tx, y + ph - 16, sub, live ? hc.dim : hc.line, HL, tw);
+}
+
+// The Command Center's position line: "FN42LI" and "9 SATS 43M" with a fix (2), "NO FIX" and the satellites in view
+// while searching (1), "NO GPS" (0)
+static int hud_cmd_gps(char *g1, size_t n1, char *g2, size_t n2)
+{
+	sbuf_t b;
+	ui_position_t pos;
+	str_copy(g1, n1, "NO GPS");
+	g2[0] = 0;
+	if (!ui_svc_position(&pos))
+		return 0;
+	if (!pos.fix) {
+		str_copy(g1, n1, "NO FIX");
+		sb_init(&b, g2, n2);
+		sb_u32(&b, pos.in_view, 1);
+		sb_str(&b, " IN VIEW");
+		return 1;
+	}
+	hud_grid(g1, pos.lat_e7, pos.lon_e7);
+	for (char *c = g1 + 4; *c; c++)
+		*c = (char)(*c - 'a' + 'A');
+	sb_init(&b, g2, n2);
+	sb_u32(&b, pos.sats, 1);
+	sb_str(&b, " SATS");
+	if (pos.alt_ok) {
+		sb_str(&b, " ");
+		sb_u32(&b, pos.alt_m < 0 ? 0u : (uint32_t)pos.alt_m, 1);
+		sb_str(&b, "M");
+	}
+	return 2;
+}
+
+// The next pass of any loaded satellite (the prediction runs once the radio has orbit data): its name and "UP NOW"
+// (2) or "AOS 1H5M" (1); "--:--" and why not (0)
+static int hud_cmd_sat(char *s1, size_t n1, char *s2, size_t n2)
+{
+#if CONFIG_SATELLITE_TLE
+	sbuf_t b;
+	radio_satellite_pass_t p;
+	satellite_record_brief_t rec;
+	if (!hst.scanned && ui_svc_satellite_count() > 0) {
+		ui_svc_satellite_scan(true);
+		hst.scanned = true;
+	}
+	if (ui_svc_satellite_pass(0, &p) && ui_svc_satellite_summary(p.record_index, &rec)) {
+		hud_upper(s1, n1, rec.name);
+		sb_init(&b, s2, n2);
+		if (p.visible_now) {
+			sb_str(&b, "UP NOW");
+			return 2;
+		}
+		sb_str(&b, "AOS ");
+		if (p.aos_minutes >= 60u) {
+			sb_u32(&b, p.aos_minutes / 60u, 1);
+			sb_chr(&b, 'H');
+		}
+		sb_u32(&b, p.aos_minutes % 60u, 1);
+		sb_chr(&b, 'M');
+		return 1;
+	}
+	str_copy(s1, n1, "--:--");
+	str_copy(s2, n2, ui_svc_satellite_count() ? "PREDICTING" : "NO DATA");
+	return 0;
+#else
+	str_copy(s1, n1, "--:--");
+	str_copy(s2, n2, "NO DATA");
+	return 0;
+#endif
 }
 
 static void hud_home_cmd(const radio_view_t *v, const ui_state_t *s)
@@ -2482,69 +2625,12 @@ static void hud_home_cmd(const radio_view_t *v, const ui_state_t *s)
 	y += 66;
 
 	// position and satellite
-	static char g1[24], g2[24];
-	sbuf_t b;
-	ui_position_t pos;
-	color_t gc = hc.dim;
-	str_copy(g1, sizeof g1, "NO GPS");
-	g2[0] = 0;
-	if (ui_svc_position(&pos)) {
-		if (pos.fix) {
-			hud_grid(g1, pos.lat_e7, pos.lon_e7);
-			for (char *c = g1 + 4; *c; c++)
-				*c = (char)(*c - 'a' + 'A');
-			gc = hc.white;
-			sb_init(&b, g2, sizeof g2);
-			sb_u32(&b, pos.sats, 1);
-			sb_str(&b, " SATS");
-			if (pos.alt_ok) {
-				sb_str(&b, " ");
-				sb_u32(&b, pos.alt_m < 0 ? 0u : (uint32_t)pos.alt_m, 1);
-				sb_str(&b, "M");
-			}
-		} else {
-			str_copy(g1, sizeof g1, "NO FIX");
-			gc = hc.amber;
-			sb_init(&b, g2, sizeof g2);
-			sb_u32(&b, pos.in_view, 1);
-			sb_str(&b, " IN VIEW");
-		}
-	}
-	hud_cmd_tile(x0, y, half + 1, 58, "GPS", g1, gc, g2, HU_TL | HU_BR);
-#if CONFIG_SATELLITE_TLE
-	{
-		// the next pass of any loaded satellite (the prediction runs once the radio has orbit data)
-		static char s1[24], s2[24];
-		radio_satellite_pass_t p;
-		satellite_record_brief_t rec;
-		if (!hst.scanned && ui_svc_satellite_count() > 0) {
-			ui_svc_satellite_scan(true);
-			hst.scanned = true;
-		}
-		if (ui_svc_satellite_pass(0, &p) && ui_svc_satellite_summary(p.record_index, &rec)) {
-			hud_upper(s1, sizeof s1, rec.name);
-			sb_init(&b, s2, sizeof s2);
-			if (p.visible_now) {
-				sb_str(&b, "UP NOW");
-			} else {
-				sb_str(&b, "AOS ");
-				if (p.aos_minutes >= 60u) {
-					sb_u32(&b, p.aos_minutes / 60u, 1);
-					sb_chr(&b, 'H');
-				}
-				sb_u32(&b, p.aos_minutes % 60u, 1);
-				sb_chr(&b, 'M');
-			}
-			hud_cmd_tile(x0 + half - 1, y, bw - half + 1, 58, "SAT PASS", s1, p.visible_now ? hc.rx : hc.white, s2,
-				     HU_TR | HU_BL);
-		} else {
-			hud_cmd_tile(x0 + half - 1, y, bw - half + 1, 58, "SAT PASS", "--:--", hc.line,
-				     ui_svc_satellite_count() ? "PREDICTING" : "NO DATA", HU_TR | HU_BL);
-		}
-	}
-#else
-	hud_cmd_tile(x0 + half - 1, y, bw - half + 1, 58, "SAT PASS", "--:--", hc.line, "NO DATA", HU_TR | HU_BL);
-#endif
+	static char g1[24], g2[24], s1[24], s2[24];
+	int gk = hud_cmd_gps(g1, sizeof g1, g2, sizeof g2);
+	hud_cmd_tile(x0, y, half + 1, 58, "GPS", g1, gk == 2 ? hc.white : gk == 1 ? hc.amber : hc.dim, g2, HU_TL | HU_BR);
+	int sk = hud_cmd_sat(s1, sizeof s1, s2, sizeof s2);
+	hud_cmd_tile(x0 + half - 1, y, bw - half + 1, 58, "SAT PASS", s1, sk == 2 ? hc.rx : sk == 1 ? hc.white : hc.line, s2,
+		     HU_TR | HU_BL);
 	y += 60;
 
 	// the shortcuts
@@ -2626,6 +2712,10 @@ static bool hud_home(const radio_view_t *v, const ui_state_t *s)
 {
 	if (!hud_active() || !hud_home_ok(v))
 		return false;
+#if CONFIG_UI_BUBBLE
+	if (custom_ui_enabled())
+		return bub_home(v, s);
+#endif
 	bool pop = hp.shown && hud_pop_context(s);
 	if (hp.cmd) {
 		hud_home_cmd(v, s);
@@ -2738,7 +2828,7 @@ static void hud_icon(int kind, int cx, int cy, color_t c)
 
 static bool hud_list(const radio_view_t *v, const ui_state_t *s, const ui_list_t *l)
 {
-	if (!hud_active() || l->body != NULL || l->header != NULL)
+	if (!hud_drawn() || l->body != NULL || l->header != NULL)
 		return false;	// text pages and search results keep their own layout
 	int w = gfx_width();
 	int top = HUD_BODY_Y + 2, bot = HUD_BAR_Y - 2;
@@ -2878,7 +2968,7 @@ static void hud_quick_cell(int i, int x, int y, int cw, int ch, const radio_view
 
 static bool hud_quick(const radio_view_t *v, const ui_state_t *s)
 {
-	if (!hud_active())
+	if (!hud_drawn())
 		return false;
 	int w = gfx_width();
 	int x0 = HUD_PAD, bw = w - 2 * HUD_PAD;
@@ -2950,7 +3040,7 @@ static void hud_capsule_icon(int cx, int cy)
 		gfx_fill(cx - r + 8, by + 34 + 5 * k, 2 * r + 1 - 16, 2, hc.prim);
 }
 
-static bool hud_splash(const char *board_name, const char *line1, const char *line2)
+static bool hud_splash_draw(const char *board_name, const char *line1, const char *line2)
 {
 	if (!hud_active())
 		return false;
@@ -3001,4 +3091,17 @@ static bool hud_splash(const char *board_name, const char *line1, const char *li
 		gfx_fill(lx + k * seg, ly, seg - 2, 5, k < 12 ? hc.prim : hc.line);
 	hud_text(11, cx, h - 12, board_name, hc.dim, HC, w - 12);
 	return true;
+}
+
+// The start-up screen keeps the HUD's shapes and Michroma wordmark in every look (in the Bubble look, in its colors)
+static bool hud_splash(const char *board_name, const char *line1, const char *line2)
+{
+#if CONFIG_UI_BUBBLE
+	bub_hold = true;
+	bool r = hud_splash_draw(board_name, line1, line2);
+	bub_hold = false;
+	return r;
+#else
+	return hud_splash_draw(board_name, line1, line2);
+#endif
 }

@@ -48,7 +48,7 @@ index 6b19fff..933b26d 100644
  	.openfw_flash = 0x720000u,
  	.openfw_end = 0xF00000u,
 diff --git a/boards/dm32/config.mk b/boards/dm32/config.mk
-index b7000a5..2f0d26f 100644
+index b7000a5..bbf3ceb 100644
 --- a/boards/dm32/config.mk
 +++ b/boards/dm32/config.mk
 @@ -1,5 +1,6 @@
@@ -58,7 +58,7 @@ index b7000a5..2f0d26f 100644
  # DM-32UV feature defaults (config/features.mk lists them all). 880 KB of code space before the codec slot, so RAM is
  # the limit: 211,456 B below the codec's RAM window (boards/dm32/memory.ld, docs/spec/hardware-dm32.md 17.1), the
  # RTOS heap's 33 KB among them (freertos_board.h). Every feature the radio has hardware and glue for is on, and the
-@@ -30,3 +31,20 @@ BOARD_UNSUPPORTED += NAND_STORAGE	# the data flash is SPI NOR, GD25Q128 class (d
+@@ -30,3 +31,21 @@ BOARD_UNSUPPORTED += NAND_STORAGE	# the data flash is SPI NOR, GD25Q128 class (d
  # written, unconfirmed"): off by default, and off in ci's maximal configuration too
  BOARD_NOT_WRITTEN += VOX	# no hal_power_t.mic_level hook yet
  BOARD_NOT_WRITTEN += AUDIO_PROBE	# no board.audio_tap yet
@@ -79,29 +79,33 @@ index b7000a5..2f0d26f 100644
 +TCP_CONNS ?= 2
 +# Capsule+: satellite tracking (orbit data loaded over the cable, core/satellite)
 +CONFIG_SATELLITE_TLE ?= y
++CONFIG_UI_BUBBLE ?= y
 diff --git a/config/features.mk b/config/features.mk
-index 8f2f7d3..60cd31b 100644
+index 8f2f7d3..9e5b777 100644
 --- a/config/features.mk
 +++ b/config/features.mk
-@@ -169,6 +169,9 @@ CONFIG_FONT_BIG ?= n
+@@ -169,6 +169,11 @@ CONFIG_FONT_BIG ?= n
  # Spanish on the radio (Settings > Display > Language; core/ui/lang/es.po, docs/dev/translating.md). About 28 KB with
  # the lookup and the accented letters of every font (7.5 KB), which the first language brings; each further one adds
  # its text only (about 17 KB)
 +# Satellite TLE storage and tracking (docs/spec/satellite.md); requires DEBUGLINK.
 +CONFIG_SATELLITE_TLE ?= n
++# Capsule+: Capsule's Bubble look as a Visual style (Settings > Display), with its Saira font (about 75 KB)
++CONFIG_UI_BUBBLE ?= n
 +
  CONFIG_LANG_ES ?= y
  # Italian on the radio (core/ui/lang/it.po): off by default, listed dimmed; the web flasher offers it to Italian
  # browsers. About 17 KB with Spanish on
-@@ -326,6 +329,7 @@ CONFIG_GPS_SKY ?= $(CONFIG_GPS)
+@@ -326,6 +331,8 @@ CONFIG_GPS_SKY ?= $(CONFIG_GPS)
  FEATURES := USB_SERIAL_REQUEST FM SUBTONE DMR DMR_PRIVACY DMR_TALKER_ALIAS DMR_GPS DMR_SMS DMR_TMS DMR_ARS DMR_LRRP DMR_SIGNALING DMR_EMERGENCY DMR_ROAMING DMR_TRUNK DMR_TRUNK_TX DMR_TRUNK_SUPL DMR_TRUNK_GW VOICE_CAPTURE DMR_IP_GATEWAY ZONE_SHARE DMR_UDP_COMPRESS NET_TCP NET_KISS NET_HTTP NET_HTTP_GZIP NET_WEBCTL NET_RIGCTL NET_APRSIS NET_USRP MDNS TFTP TFTP_IDDB IDDB_COMPACT DMR_CONTROL_STATION SNMP SFR SFR_DUALPATH_RX SFR_CWID TASK_STACKS \
  	USB HOSTLINK USB_NETWORK NET_PPP HOTSPOT HOTSPOT_SPLIT DEBUGLINK CPS_OPENFW CPS_FAST VFO VFO_FM VFO_DMR DIAG BACKLIGHT_TEST FONT_XL FONT_AA FONT_BIG LANG_ES LANG_IT LANG_FR LANG_ZH LANG_DEFAULT_ES LANG_DEFAULT_IT LANG_DEFAULT_FR LANG_DEFAULT_ZH UI_COLOR UI_SETTINGS SCAN DUAL_WATCH BEEP FM_TX_TONES DTMF \
  	RX_EXT VOX REF_TRIM BATTERY_SAVE VIBRATE GPS AUDIO_PROBE STUB_ENTRY NAND_STORAGE CRASH_LOG CRASH_SCREEN CRASH_REPORT WATCHDOG FAULT_TRACE AM_RX BCAST_FM APRS APRS_AFSK APRS_DMR APRS_RX APRS_IGATE GPS_SKY KEY_ASSIGN CHANNEL_LIST CHANNEL_EDIT ZONE_EDIT CONTACT_EDIT VOLUME_BAR P25 P25_TRUNK NXDN AIR_RAW
 +FEATURES += SATELLITE_TLE
++FEATURES += UI_BUBBLE
  
  # The panel's width in pixels: the display class the board's board.toml names (hardware.gallery = "160x128", the width
  # first). Empty when it names none, which counts as a narrow panel
-@@ -397,6 +401,11 @@ ifneq ($(call feature_on,DEBUGLINK),)
+@@ -397,6 +404,11 @@ ifneq ($(call feature_on,DEBUGLINK),)
      $(error CONFIG_DEBUGLINK=y needs CONFIG_HOSTLINK=y)
    endif
  endif
@@ -114,20 +118,23 @@ index 8f2f7d3..60cd31b 100644
    ifeq ($(call feature_on,DEBUGLINK),)
      $(error CONFIG_TASK_STACKS=y needs CONFIG_DEBUGLINK=y)
 diff --git a/core/config.h b/core/config.h
-index 2e9d024..fe33e75 100644
+index 2e9d024..7f1c7fd 100644
 --- a/core/config.h
 +++ b/core/config.h
-@@ -139,6 +139,9 @@
+@@ -139,6 +139,12 @@
  #ifndef CONFIG_DEBUGLINK
  #define CONFIG_DEBUGLINK		CONFIG_HOSTLINK
  #endif
++#ifndef CONFIG_UI_BUBBLE
++#define CONFIG_UI_BUBBLE		0
++#endif
 +#ifndef CONFIG_SATELLITE_TLE
 +#define CONFIG_SATELLITE_TLE		0
 +#endif
  #ifndef CONFIG_TASK_STACKS
  #define CONFIG_TASK_STACKS		CONFIG_DEBUGLINK
  #endif
-@@ -437,6 +440,9 @@
+@@ -437,6 +443,9 @@
  #if CONFIG_DEBUGLINK && !CONFIG_HOSTLINK
  #error "CONFIG_DEBUGLINK needs CONFIG_HOSTLINK"
  #endif
@@ -1546,7 +1553,7 @@ index b2c2d9a..bcd1344 100644
  }
  
 diff --git a/core/settings/settings.h b/core/settings/settings.h
-index 7253ac4..9a58648 100644
+index 7253ac4..6c086db 100644
 --- a/core/settings/settings.h
 +++ b/core/settings/settings.h
 @@ -243,7 +243,8 @@ typedef struct {
@@ -1555,12 +1562,220 @@ index 7253ac4..9a58648 100644
  	uint8_t t3_kill;
 -	uint8_t reserved10[2];		// 0
 +	uint8_t satellite_index;	// Capsule+: the satellite last chosen (was reserved10[0]; 0 in an older record)
-+	uint8_t reserved10[1];		// 0
++	uint8_t visual_style;		// Capsule+: Settings > Display > Visual style (UI_STYLE_*; 0 the HUD, was reserved10[1])
  } settings_t;
  
  // Pages: settings_t is stored as records of SETTINGS_PAGE_BYTES each (settings-store.md 2.1). Only the pages its size
+diff --git a/core/ui/gfx.c b/core/ui/gfx.c
+index 428e7ba..a89647d 100644
+--- a/core/ui/gfx.c
++++ b/core/ui/gfx.c
+@@ -517,6 +517,10 @@ static int text_w(const font_t *f, const char *s)
+ }
+ #endif
+ 
++// A style's own lettering for the cells gfx_text draws (Capsule+'s Bubble look): it gets the cell and returns true when
++// it drew the glyph. Cell widths stay the font's, so every fit and wrap calculation is unchanged
++bool (*gfx_cell_hook)(const font_t *f, int x, int y, uint8_t c, color_t fg);
++
+ static int text(const font_t *f, int x, int y, const char *s, color_t fg, bool opaque, color_t bg)
+ {
+ 	char first[ALT_TEXT_MAX];
+@@ -544,6 +548,11 @@ static int text(const font_t *f, int x, int y, const char *s, color_t fg, bool o
+ 		}
+ 		if (opaque)
+ 			gfx_fill(x, y, adv, f->h, bg);
++		if (cp <= 0xFF && gfx_cell_hook != NULL && gfx_cell_hook(f, x, y, (uint8_t)cp, fg)) {
++			s += seq;
++			x += adv;
++			continue;
++		}
+ 		const uint8_t *g;
+ 		int top = 0, rows = 0;
+ 		if (cp > 0xFF) {
+@@ -603,6 +612,8 @@ static int text(const font_t *f, int x, int y, const char *s, color_t fg, bool o
+ 			continue;
+ 		if (opaque)
+ 			gfx_fill(x, y, f->w, f->h, bg);
++		if (gfx_cell_hook != NULL && gfx_cell_hook(f, x, y, (uint8_t)*s, fg))
++			continue;
+ 		int top, rows;
+ 		const uint8_t *g = font_glyph(f, (uint8_t)*s, &top, &rows);
+ 		if (g == NULL) {
+diff --git a/core/ui/gfx.h b/core/ui/gfx.h
+index 57e995a..64496ad 100644
+--- a/core/ui/gfx.h
++++ b/core/ui/gfx.h
+@@ -132,4 +132,7 @@ static inline uint32_t gfx_pass_wait_ms(bool dirty, bool held, uint32_t since_dr
+ // Make the next flush send every row
+ void gfx_invalidate(void);
+ 
++// Capsule+ Bubble look: a style's own lettering for gfx_text's cells (gfx.c)
++extern bool (*gfx_cell_hook)(const font_t *f, int x, int y, uint8_t c, color_t fg);
++
+ #endif
+diff --git a/core/ui/lang/es.po b/core/ui/lang/es.po
+index ed2f43d..a15c7d6 100644
+--- a/core/ui/lang/es.po
++++ b/core/ui/lang/es.po
+@@ -12,6 +12,11 @@ msgstr ""
+ "Content-Type: text/plain; charset=UTF-8\n"
+ "Content-Transfer-Encoding: 8bit\n"
+ 
++#: core/satellite/ui.c
++msgctxt "SATELLITE_ERR_TLE_SAVE"
++msgid "Couldn't save satellite TLE"
++msgstr ""
++
+ #: core/stubentry/stub_entry.h
+ msgctxt "STUB_TITLE_PC_LOADER"
+ msgid "PC Loader Connected"
+@@ -3062,11 +3067,6 @@ msgctxt "ABOUT_BODY_LICENSE"
+ msgid "License: "
+ msgstr "Licencia: "
+ 
+-#: core/ui/ui_menus.c
+-msgctxt "ABOUT_BODY_MAINTAINERS"
+-msgid "Maintainers:"
+-msgstr "Mantenedores:"
+-
+ #: core/ui/ui_menus.c
+ msgctxt "ABOUT_BODY_MAINTAINER"
+ msgid "Maintainer:"
+@@ -3692,6 +3692,11 @@ msgctxt "SET_LABEL_BACKLIGHT_DIM_OFF"
+ msgid "Backlight Dim/Off"
+ msgstr "Luz tenue/apagada"
+ 
++#: core/ui/ui_menus.c
++msgctxt "SET_LABEL_VISUAL_STYLE"
++msgid "Visual style"
++msgstr "Estilo visual"
++
+ #: core/ui/ui_menus.c
+ msgctxt "SET_LABEL_THEME"
+ msgid "Theme"
+diff --git a/core/ui/lang/fr.po b/core/ui/lang/fr.po
+index b873a5a..fd98a16 100644
+--- a/core/ui/lang/fr.po
++++ b/core/ui/lang/fr.po
+@@ -12,6 +12,11 @@ msgstr ""
+ "Content-Type: text/plain; charset=UTF-8\n"
+ "Content-Transfer-Encoding: 8bit\n"
+ 
++#: core/satellite/ui.c
++msgctxt "SATELLITE_ERR_TLE_SAVE"
++msgid "Couldn't save satellite TLE"
++msgstr ""
++
+ #: core/stubentry/stub_entry.h
+ msgctxt "STUB_TITLE_PC_LOADER"
+ msgid "PC Loader Connected"
+@@ -3062,11 +3067,6 @@ msgctxt "ABOUT_BODY_LICENSE"
+ msgid "License: "
+ msgstr "Licence : "
+ 
+-#: core/ui/ui_menus.c
+-msgctxt "ABOUT_BODY_MAINTAINERS"
+-msgid "Maintainers:"
+-msgstr "Mainteneurs :"
+-
+ #: core/ui/ui_menus.c
+ msgctxt "ABOUT_BODY_MAINTAINER"
+ msgid "Maintainer:"
+@@ -3692,6 +3692,11 @@ msgctxt "SET_LABEL_BACKLIGHT_DIM_OFF"
+ msgid "Backlight Dim/Off"
+ msgstr "Rétroéclair. Dim/Off"
+ 
++#: core/ui/ui_menus.c
++msgctxt "SET_LABEL_VISUAL_STYLE"
++msgid "Visual style"
++msgstr "Style visuel"
++
+ #: core/ui/ui_menus.c
+ msgctxt "SET_LABEL_THEME"
+ msgid "Theme"
+diff --git a/core/ui/lang/it.po b/core/ui/lang/it.po
+index 5a79320..4ed5e7b 100644
+--- a/core/ui/lang/it.po
++++ b/core/ui/lang/it.po
+@@ -12,6 +12,11 @@ msgstr ""
+ "Content-Type: text/plain; charset=UTF-8\n"
+ "Content-Transfer-Encoding: 8bit\n"
+ 
++#: core/satellite/ui.c
++msgctxt "SATELLITE_ERR_TLE_SAVE"
++msgid "Couldn't save satellite TLE"
++msgstr ""
++
+ #: core/stubentry/stub_entry.h
+ msgctxt "STUB_TITLE_PC_LOADER"
+ msgid "PC Loader Connected"
+@@ -3062,11 +3067,6 @@ msgctxt "ABOUT_BODY_LICENSE"
+ msgid "License: "
+ msgstr "Licenza: "
+ 
+-#: core/ui/ui_menus.c
+-msgctxt "ABOUT_BODY_MAINTAINERS"
+-msgid "Maintainers:"
+-msgstr "Manutentori:"
+-
+ #: core/ui/ui_menus.c
+ msgctxt "ABOUT_BODY_MAINTAINER"
+ msgid "Maintainer:"
+@@ -3692,6 +3692,11 @@ msgctxt "SET_LABEL_BACKLIGHT_DIM_OFF"
+ msgid "Backlight Dim/Off"
+ msgstr "Retroill. Dim/Off"
+ 
++#: core/ui/ui_menus.c
++msgctxt "SET_LABEL_VISUAL_STYLE"
++msgid "Visual style"
++msgstr "Stile visivo"
++
+ #: core/ui/ui_menus.c
+ msgctxt "SET_LABEL_THEME"
+ msgid "Theme"
+diff --git a/core/ui/lang/zh.po b/core/ui/lang/zh.po
+index 9135eae..9a7e1d1 100644
+--- a/core/ui/lang/zh.po
++++ b/core/ui/lang/zh.po
+@@ -14,6 +14,11 @@ msgstr ""
+ "Content-Transfer-Encoding: 8bit\n"
+ "X-Glyphs: utf8\n"
+ 
++#: core/satellite/ui.c
++msgctxt "SATELLITE_ERR_TLE_SAVE"
++msgid "Couldn't save satellite TLE"
++msgstr ""
++
+ #: core/stubentry/stub_entry.h
+ msgctxt "STUB_TITLE_PC_LOADER"
+ msgid "PC Loader Connected"
+@@ -3064,11 +3069,6 @@ msgctxt "ABOUT_BODY_LICENSE"
+ msgid "License: "
+ msgstr "许可： "
+ 
+-#: core/ui/ui_menus.c
+-msgctxt "ABOUT_BODY_MAINTAINERS"
+-msgid "Maintainers:"
+-msgstr "维护者:"
+-
+ #: core/ui/ui_menus.c
+ msgctxt "ABOUT_BODY_MAINTAINER"
+ msgid "Maintainer:"
+@@ -3694,6 +3694,11 @@ msgctxt "SET_LABEL_BACKLIGHT_DIM_OFF"
+ msgid "Backlight Dim/Off"
+ msgstr "背光变暗/关闭"
+ 
++#: core/ui/ui_menus.c
++msgctxt "SET_LABEL_VISUAL_STYLE"
++msgid "Visual style"
++msgstr "显示风格"
++
+ #: core/ui/ui_menus.c
+ msgctxt "SET_LABEL_THEME"
+ msgid "Theme"
 diff --git a/core/ui/ui_app.c b/core/ui/ui_app.c
-index a533490..36517bd 100644
+index a533490..f16d895 100644
 --- a/core/ui/ui_app.c
 +++ b/core/ui/ui_app.c
 @@ -1,5 +1,6 @@
@@ -1601,7 +1816,30 @@ index a533490..36517bd 100644
  #if CONFIG_DUAL_WATCH
  	if (ui_dual_home_key(ev))
  		return true;
-@@ -2231,7 +2242,8 @@ void ui_app_key(const input_event_t *ev)
+@@ -1905,6 +1916,9 @@ void ui_app_init(void)
+ 	static const uint8_t ui_ids[] = { UI_SET_HINTS, UI_SET_LARGE_TEXT, UI_SET_AUTO_LOCK_S, UI_SET_BRIGHTNESS,
+ 					  UI_SET_ALIAS_SHOW, UI_SET_PTT_LOCKED, UI_SET_HEAR_ALL_DEFAULT, UI_SET_MESSAGE_TONE,
+ 					  UI_SET_UPDOWN_HOME, UI_SET_LABEL_FIRST, UI_SET_LOW_BATTERY, UI_SET_AUTO_OFF_MIN, UI_SET_THEME, UI_SET_ACCENT,
++#if CONFIG_UI_BUBBLE
++					  UI_SET_VISUAL_STYLE,
++#endif
+ 					  UI_SET_STRIP, UI_SET_VIBRATE, UI_SET_VOLUME, UI_SET_LANGUAGE,
+ 					  UI_SET_KNOB_WHEN_LOCKED,
+ #if CONFIG_DUAL_WATCH
+@@ -2001,6 +2015,12 @@ void ui_apply_setting(uint8_t id, int32_t v)
+ 	case UI_SET_THEME:
+ 		ui_theme_set((uint8_t)v);
+ 		break;
++#if CONFIG_UI_BUBBLE
++	case UI_SET_VISUAL_STYLE:
++		ui_visual_style_set((uint8_t)v);
++		ui_theme_set((uint8_t)ui_svc_setting_get(UI_SET_THEME));	// the style's colors
++		break;
++#endif
+ 	case UI_SET_ACCENT:
+ 		ui_accent_set((uint8_t)v);
+ 		break;
+@@ -2231,7 +2251,8 @@ void ui_app_key(const input_event_t *ev)
  		return;
  	}
  	if (ev->action == ACT_USER_3 && ev->gesture == GESTURE_LONG) {
@@ -1611,7 +1849,7 @@ index a533490..36517bd 100644
  		return;
  	}
  	// In text entry * and # are the typewriter's keys, not quick settings or a banner's
-@@ -2547,6 +2559,8 @@ bool ui_app_tick(const radio_view_t *v, uint32_t now_ms)
+@@ -2547,6 +2568,8 @@ bool ui_app_tick(const radio_view_t *v, uint32_t now_ms)
  	if (ui_dual_tick(v, now_ms))
  		dirty = true;
  #endif
@@ -1620,6 +1858,20 @@ index a533490..36517bd 100644
  	if (scanning != ui_st.scanning && (ui_svc_features() & UI_FEAT_SCAN)) {
  		ui_st.scanning = scanning;
  		dirty = true;
+@@ -2672,9 +2695,11 @@ static void draw_screen(void)
+ 	}
+ #endif
+ 	const ui_scr_def_t *d = ui_scr[stack[sp].scr];
+-	if (d->draw != NULL)
++	if (d->draw != NULL) {
++		ui_custom_cells(true);	// Bubble look: the pages that keep the stock layout in its font
+ 		d->draw();
+-	else
++		ui_custom_cells(false);
++	} else
+ 		list_draw(d);
+ }
+ 
 diff --git a/core/ui/ui_dual.c b/core/ui/ui_dual.c
 index 879e44a..9f4cb70 100644
 --- a/core/ui/ui_dual.c
@@ -1644,7 +1896,7 @@ index 879e44a..9f4cb70 100644
  	ui_dual_ref_t other;
  	if (!find_code(code & UI_DUAL_CODE, v->zone_index, &other))
 diff --git a/core/ui/ui_menus.c b/core/ui/ui_menus.c
-index 7b1c44e..4cec065 100644
+index 7b1c44e..5d45933 100644
 --- a/core/ui/ui_menus.c
 +++ b/core/ui/ui_menus.c
 @@ -1,5 +1,6 @@
@@ -1703,7 +1955,50 @@ index 7b1c44e..4cec065 100644
  	for (unsigned i = 0; i < RFOUNDRY_ABOUT_THIRD_PARTY_COUNT; i++) {
  		sb_chr(&b, '\n');
  		sb_str(&b, about_third[i][0]);
-@@ -7705,6 +7708,12 @@ const ui_scr_def_t *const ui_scr[SCR_COUNT] = {
+@@ -6342,6 +6345,22 @@ static const tr_id_t n_backlight[] = { TRX(SET_VALUE_BACKLIGHT_5S_20S, "5s/20s")
+ };
+ #if CONFIG_UI_COLOR
+ static const int16_t v_theme[] = { 0, 1, 2 };
++#if CONFIG_UI_BUBBLE
++// Capsule+ Visual style: the HUD, then Capsule's Bubble colour schemes (bubble_ui.inc)
++static const int16_t v_style[] = { UI_STYLE_HUD, UI_STYLE_CUSTOM, UI_STYLE_CUSTOM_TAN, UI_STYLE_CUSTOM_OLIVE,
++	UI_STYLE_CUSTOM_NAVY, UI_STYLE_CUSTOM_DARK, UI_STYLE_CUSTOM_PURPLE, UI_STYLE_CUSTOM_BLUE, UI_STYLE_CUSTOM_GRAY,
++	UI_STYLE_CUSTOM_GREEN, UI_STYLE_CUSTOM_SKY, UI_STYLE_CUSTOM_RWB, UI_STYLE_CUSTOM_OU, UI_STYLE_CUSTOM_MATRIX,
++	UI_STYLE_CUSTOM_REDLINE, UI_STYLE_CUSTOM_MONO, UI_STYLE_CUSTOM_DRIVE_DARK, UI_STYLE_CUSTOM_DRIVE_LIGHT };
++static const tr_id_t n_style[] = { TRX(SET_VALUE_STYLE_HUD, "HUD"), TRX(SET_VALUE_STYLE_CUSTOM, "Charcoal"),
++	TRX(SET_VALUE_STYLE_CUSTOM_TAN, "Tan"), TRX(SET_VALUE_STYLE_CUSTOM_OLIVE, "Olive"),
++	TRX(SET_VALUE_STYLE_CUSTOM_NAVY, "Navy"), TRX(SET_VALUE_STYLE_CUSTOM_DARK, "Dark"),
++	TRX(SET_VALUE_STYLE_CUSTOM_PURPLE, "Purple"), TRX(SET_VALUE_STYLE_CUSTOM_BLUE, "Blue"),
++	TRX(SET_VALUE_STYLE_CUSTOM_GRAY, "Gray"), TRX(SET_VALUE_STYLE_CUSTOM_GREEN, "Green"),
++	TRX(SET_VALUE_STYLE_CUSTOM_SKY, "Light Blue"), TRX(SET_VALUE_STYLE_CUSTOM_RWB, "Red White Blue"),
++	TRX(SET_VALUE_STYLE_CUSTOM_OU, "Oklahoma"), TRX(SET_VALUE_STYLE_CUSTOM_MATRIX, "Matrix"),
++	TRX(SET_VALUE_STYLE_CUSTOM_REDLINE, "Redline"), TRX(SET_VALUE_STYLE_CUSTOM_MONO, "Mono"),
++	TRX(SET_VALUE_STYLE_DRIVE_DARK, "Drive Night"), TRX(SET_VALUE_STYLE_DRIVE_LIGHT, "Drive Day") };
++#endif
+ static const tr_id_t n_theme[] = { TRN(SET_VALUE_THEME_DARK, "Dark"), TRN(SET_VALUE_THEME_LIGHT, "Light"),
+ 	TRN(SET_VALUE_THEME_HIGH_CONTRAST, "High contrast") };
+ static const int16_t v_accent[] = { UI_ACCENT_DEFAULT, UI_ACCENT_RED, UI_ACCENT_ORANGE, UI_ACCENT_YELLOW, UI_ACCENT_TEAL,
+@@ -6537,6 +6556,9 @@ static const set_item_t s_display[] = {
+ 	LIST(TRN(SET_LABEL_BACKLIGHT_DIM_OFF, "Backlight Dim/Off"), "timeout", UI_SET_BACKLIGHT_S, v_backlight,
+ 		n_backlight),
+ #if CONFIG_UI_COLOR	// a radio whose only screen is monochrome has no colors to set: no rows for them
++#if CONFIG_UI_BUBBLE
++	LIST(TRN(SET_LABEL_VISUAL_STYLE, "Visual style"), "look bubble hud colours", UI_SET_VISUAL_STYLE, v_style, n_style),
++#endif
+ 	LIST(TRN(SET_LABEL_THEME, "Theme"), "contrast", UI_SET_THEME, v_theme, n_theme),
+ 	LIST(TRN(SET_LABEL_HIGHLIGHT_COLOR, "Highlight color"), "accent", UI_SET_ACCENT, v_accent, n_accent),
+ 	TOGGLE(TRN(SET_LABEL_FILLED_STATUS_BAR, "Filled status bar"), "top line", UI_SET_STRIP),
+@@ -6979,6 +7001,9 @@ static const char *set_why_not(const set_item_t *s)
+ 	case UI_SET_THEME:
+ 	case UI_SET_ACCENT:
+ 	case UI_SET_STRIP:
++#if CONFIG_UI_BUBBLE
++	case UI_SET_VISUAL_STYLE:
++#endif
+ 		return board.display != NULL && board.display->bpp == 1 ?
+ 			TR(SET_WHY_COLOR_SCREENS_ONLY, "Colors are for color screens") : NULL;
+ 	case UI_SET_MIC_GAIN:
+@@ -7705,6 +7730,12 @@ const ui_scr_def_t *const ui_scr[SCR_COUNT] = {
  #endif
  #if CONFIG_GPS_SKY
  	[SCR_GPS] = &ui_gps_screen,
@@ -1738,7 +2033,7 @@ index ec79772..e63d384 100644
  } ui_scr_t;
  
 diff --git a/core/ui/ui_screens.c b/core/ui/ui_screens.c
-index 16ac72e..fb8ca64 100644
+index 16ac72e..1e67435 100644
 --- a/core/ui/ui_screens.c
 +++ b/core/ui/ui_screens.c
 @@ -1,5 +1,6 @@
@@ -1748,10 +2043,47 @@ index 16ac72e..fb8ca64 100644
  // Home, quick settings and the boot splash, laid out from the display size (docs/ux/information-architecture.md 3, 5;
  // docs/ux/wireframes). Regions top to bottom: status strip, place, talk target, activity, hint row.
  #include <string.h>
-@@ -73,6 +74,12 @@ static void accent_apply(void)
+@@ -73,6 +74,49 @@ static void accent_apply(void)
  	}
  }
  
++#if CONFIG_UI_BUBBLE
++// Capsule+: Capsule's Bubble look (bubble_ui.inc, included at the end of this file), chosen in Settings > Display
++static uint8_t ui_style;	// UI_STYLE_* (ui_svc.h); UI_STYLE_HUD: Capsule+'s own interface
++
++bool ui_style_available(void)
++{
++	return gfx_bpp() != 1 && gfx_width() >= 200 && gfx_height() >= 300;
++}
++
++void ui_visual_style_set(uint8_t style)
++{
++	if (style >= UI_STYLE_COUNT)
++		style = UI_STYLE_HUD;
++	if (ui_style != style) {
++		ui_style = style;
++		ui_layout_init();
++	}
++}
++
++uint8_t ui_visual_style(void)
++{
++	return ui_style;
++}
++
++static bool custom_ui_enabled(void);
++static void custom_palette(void);
++static void bub_hc_map(void);
++static bool cu_home(const radio_view_t *v, const ui_state_t *s);
++static bool cu_list(const radio_view_t *v, const ui_state_t *s, const ui_list_t *l);
++static bool cu_quick(const radio_view_t *v, const ui_state_t *s);
++#if CONFIG_DUAL_WATCH
++static bool cu_home_dual(const radio_view_t *v, const ui_state_t *s);
++#endif
++#else
++static bool custom_ui_enabled(void) { return false; }
++#endif
++
 +// Capsule+'s interface (hud_ui.inc, included at the end of this file)
 +static void hud_palette(void);
 +static bool hud_home(const radio_view_t *v, const ui_state_t *s);
@@ -1761,15 +2093,21 @@ index 16ac72e..fb8ca64 100644
  void ui_theme_set(uint8_t theme)
  {
  	if (!CONFIG_UI_COLOR)
-@@ -121,6 +128,7 @@ void ui_theme_set(uint8_t theme)
+@@ -121,6 +165,13 @@ void ui_theme_set(uint8_t theme)
  	ui_col.pill_fg = RGB565(255, 255, 255);
  	ui_col.pill_dark_fg = RGB565(0, 0, 0);
  	accent_apply();
 +	hud_palette();	// Capsule+: its own colors on a color display it draws
++#if CONFIG_UI_BUBBLE
++	if (custom_ui_enabled())
++		custom_palette();	// or the Bubble look's
++	if (custom_ui_enabled())
++		bub_hc_map();	// ... for the Capsule+ screens too
++#endif
  }
  
  void ui_accent_set(uint8_t accent)
-@@ -782,8 +790,11 @@ static int draw_wordmark(const font_t *f, int y)
+@@ -782,8 +833,11 @@ static int draw_wordmark(const font_t *f, int y)
  	return f->h;
  }
  
@@ -1781,42 +2119,86 @@ index 16ac72e..fb8ca64 100644
  	int w = gfx_width(), h = gfx_height();
  	const ui_layout_t *L = &ui_layout;
  	gfx_clear(ui_col.bg);
-@@ -2155,6 +2166,8 @@ static void draw_home_large(const radio_view_t *v, const ui_state_t *s)
+@@ -2155,6 +2209,20 @@ static void draw_home_large(const radio_view_t *v, const ui_state_t *s)
  
  void ui_draw_home(const radio_view_t *v, const ui_state_t *s)
  {
 +	if (hud_home(v, s))	// Capsule+
 +		return;
++#if CONFIG_UI_BUBBLE
++	// the Bubble look: a page it doesn't draw (a denied TX, a hotspot ...) keeps the stock layout in its font
++	static bool stock;
++	if (custom_ui_enabled() && !stock) {
++		stock = true;
++		ui_custom_cells(true);
++		ui_draw_home(v, s);
++		ui_custom_cells(false);
++		stock = false;
++		return;
++	}
++#endif
  #if CONFIG_DUAL_WATCH
  	if (s->dual.on) {
  		ui_draw_home_dual(v, s);
-@@ -3084,6 +3097,8 @@ int ui_list_rows(const ui_list_t *l)
+@@ -3084,6 +3152,12 @@ int ui_list_rows(const ui_list_t *l)
  
  void ui_draw_list(const radio_view_t *v, const ui_state_t *s, const ui_list_t *l)
  {
++#if CONFIG_UI_BUBBLE
++	if (custom_ui_enabled() && cu_list(v, s, l))	// Capsule+: the Bubble look
++		return;
++#endif
 +	if (hud_list(v, s, l))	// Capsule+
 +		return;
  	const ui_layout_t *L = &ui_layout;
  	const font_t *f = L->small;
  	int w = gfx_width();
-@@ -3612,6 +3627,8 @@ static void __attribute__((noinline)) draw_quick_tiles(const radio_view_t *v, co
+@@ -3612,6 +3686,12 @@ static void __attribute__((noinline)) draw_quick_tiles(const radio_view_t *v, co
  
  void ui_draw_quick(const radio_view_t *v, const ui_state_t *s)
  {
++#if CONFIG_UI_BUBBLE
++	if (custom_ui_enabled() && cu_quick(v, s))	// Capsule+: the Bubble look
++		return;
++#endif
 +	if (hud_quick(v, s))	// Capsule+
 +		return;
  	if (gfx_width() < 150)
  		draw_quick_list(v, s);
  	else
-@@ -3684,3 +3701,6 @@ void ui_draw_diag(const radio_view_t *v, uint32_t keys, int32_t enc_total, uint8
+@@ -3684,3 +3764,10 @@ void ui_draw_diag(const radio_view_t *v, uint32_t keys, int32_t enc_total, uint8
  		ui_col.idle);
  }
  #endif
 +
 +// Capsule+
 +#include "hud_ui.inc"
++#if CONFIG_UI_BUBBLE
++#include "bubble_ui.inc"
++#include "bubble_plus.inc"
++#endif
+diff --git a/core/ui/ui_screens.h b/core/ui/ui_screens.h
+index 18e45e4..a8eb913 100644
+--- a/core/ui/ui_screens.h
++++ b/core/ui/ui_screens.h
+@@ -186,6 +186,15 @@ void ui_strip_set(bool filled);
+ 
+ // Pick fonts and place the regions; call after gfx_init
+ void ui_layout_init(void);
++#if CONFIG_UI_BUBBLE
++// Capsule+ visual style (UI_STYLE_*, ui_svc.h): the HUD or one of Capsule's Bubble colour schemes
++bool ui_style_available(void);
++void ui_visual_style_set(uint8_t style);
++uint8_t ui_visual_style(void);
++void ui_custom_cells(bool on);	// Bubble look: the stock-layout pages draw in its font
++#else
++#define ui_custom_cells(on) ((void)0)
++#endif
+ 
+ // Shared pieces for every screen. ui_draw_top draws the status strip (or the title row that carries the state pill)
+ // and counts how often it ran, so tests can check every screen draws it (P2)
 diff --git a/core/ui/ui_svc.h b/core/ui/ui_svc.h
-index b08922a..f8305f8 100644
+index b08922a..e30f871 100644
 --- a/core/ui/ui_svc.h
 +++ b/core/ui/ui_svc.h
 @@ -15,6 +15,9 @@
@@ -1860,6 +2242,23 @@ index b08922a..f8305f8 100644
  // One satellite for the GPS screen's sky plot and signal bars
  enum { UI_GNSS_GPS, UI_GNSS_GLONASS, UI_GNSS_GALILEO, UI_GNSS_BEIDOU, UI_GNSS_QZSS, UI_GNSS_COUNT };
  typedef struct {
+@@ -412,9 +439,16 @@ typedef enum {
+ 	// the emergency tone for an alert heard (dmr_emergency_settings_t.rx_tone, CONFIG_DMR_EMERGENCY)
+ 	UI_SET_SCAN_TONE,
+ 	UI_SET_EMERGENCY_TONE,
++	UI_SET_VISUAL_STYLE,	// Capsule+: UI_STYLE_* (0 the HUD, 1.. Capsule's Bubble colour schemes)
+ 	UI_SET_COUNT
+ } ui_setting_t;
+ 
++// Capsule+ visual style (UI_SET_VISUAL_STYLE): the HUD, or one of Capsule's Bubble colour schemes (bubble_ui.inc)
++enum { UI_STYLE_HUD, UI_STYLE_CUSTOM, UI_STYLE_CUSTOM_TAN, UI_STYLE_CUSTOM_OLIVE, UI_STYLE_CUSTOM_NAVY, UI_STYLE_CUSTOM_DARK,
++	UI_STYLE_CUSTOM_PURPLE, UI_STYLE_CUSTOM_BLUE, UI_STYLE_CUSTOM_GRAY, UI_STYLE_CUSTOM_GREEN, UI_STYLE_CUSTOM_SKY,
++	UI_STYLE_CUSTOM_RWB, UI_STYLE_CUSTOM_OU, UI_STYLE_CUSTOM_MATRIX, UI_STYLE_CUSTOM_REDLINE, UI_STYLE_CUSTOM_MONO,
++	UI_STYLE_CUSTOM_DRIVE_DARK, UI_STYLE_CUSTOM_DRIVE_LIGHT, UI_STYLE_COUNT };
++
+ // UI_SET_ACCENT values: the theme's own highlight (blue), or one of seven. Color displays only
+ enum {
+ 	UI_ACCENT_DEFAULT, UI_ACCENT_RED, UI_ACCENT_ORANGE, UI_ACCENT_YELLOW, UI_ACCENT_TEAL, UI_ACCENT_BLUE,
 diff --git a/core/ui/ui_svc_position.c b/core/ui/ui_svc_position.c
 index 39c4dc3..10d36ca 100644
 --- a/core/ui/ui_svc_position.c
@@ -1877,6 +2276,32 @@ index 39c4dc3..10d36ca 100644
  #if CONFIG_GPS_SKY
  bool ui_svc_gps_sat(uint8_t i, ui_gps_sat_t *out)
  {
+diff --git a/core/ui/ui_svc_storage.c b/core/ui/ui_svc_storage.c
+index d831884..a6c94fe 100644
+--- a/core/ui/ui_svc_storage.c
++++ b/core/ui/ui_svc_storage.c
+@@ -265,6 +265,9 @@ int32_t ui_svc_setting_get(uint8_t id)
+ 	case UI_SET_VIBRATE:
+ 		settings_read(&st);
+ 		return (st.ui_flags & SETTINGS_UI_NO_VIBRATE) == 0;
++	case UI_SET_VISUAL_STYLE:
++		settings_read(&st);
++		return st.visual_style < UI_STYLE_COUNT ? st.visual_style : UI_STYLE_HUD;
+ 	case UI_SET_THEME:
+ 		settings_read(&st);
+ 		return settings_theme(&st);
+@@ -462,6 +465,11 @@ bool ui_svc_setting_set(uint8_t id, int32_t value)
+ 					 st->ui_flags | SETTINGS_UI_NO_VIBRATE);
+ 		settings_end(hal_millis());
+ 		return true;
++	case UI_SET_VISUAL_STYLE:
++		st = settings_begin();
++		st->visual_style = (uint8_t)clamp16(value, 0, UI_STYLE_COUNT - 1);
++		settings_end(hal_millis());
++		return true;
+ 	case UI_SET_THEME:
+ 	case UI_SET_ACCENT:
+ 	case UI_SET_STRIP:
 diff --git a/hal/hal_flash.h b/hal/hal_flash.h
 index ad6467c..d6b5181 100644
 --- a/hal/hal_flash.h
@@ -1900,7 +2325,7 @@ index ad6467c..d6b5181 100644
  	uint32_t end = 0;
  	for (unsigned i = 0; i < sizeof(ends) / sizeof(ends[0]); i++) {
 diff --git a/tests/host/sim/ui_sim.c b/tests/host/sim/ui_sim.c
-index e8783fb..33ed3df 100644
+index e8783fb..40f5f8b 100644
 --- a/tests/host/sim/ui_sim.c
 +++ b/tests/host/sim/ui_sim.c
 @@ -1,5 +1,6 @@
@@ -2142,7 +2567,18 @@ index e8783fb..33ed3df 100644
  	view.hotspot = hotspot_on;
  	if (ui_app_tick(&view, now_ms))
  		ui_app_draw();
-@@ -2499,6 +2718,8 @@ static const struct { const char *name; uint8_t action; } keys[] = {
+@@ -2475,6 +2694,10 @@ void sim_reset(const sim_geom_t *g, sim_map_t map)
+ 	memset(&crash_sim, 0, sizeof crash_sim);
+ 	memset(&zs_sim, 0, sizeof zs_sim);
+ 	ptt_blocked = false;
++#if CONFIG_UI_BUBBLE
++	// Capsule+: SIM_STYLE=n draws in that visual style (UI_STYLE_*: 0 the HUD, 1.. the Bubble schemes)
++	ui_svc_setting_set(UI_SET_VISUAL_STYLE, getenv("SIM_STYLE") != NULL ? atoi(getenv("SIM_STYLE")) : 0);
++#endif
+ 	ui_app_init();
+ 	presses = 0;
+ 	advance(200);
+@@ -2499,6 +2722,8 @@ static const struct { const char *name; uint8_t action; } keys[] = {
  
  static bool on_map(uint8_t action, bool lng)
  {
@@ -2151,7 +2587,7 @@ index e8783fb..33ed3df 100644
  	if ((action >= ACT_POWER && action <= ACT_VOLUME) || action == ACT_VFO_TOGGLE || action == ACT_DUAL_WATCH ||
  	    action == ACT_AB || action == ACT_TALK_TARGET || action == ACT_TALK_LABEL)
  		// any side key can be set to send these; the few-key map has none, but a radio with side keys and no QUICK key
-@@ -3244,12 +3465,16 @@ static bool run_token(char *t, char *err, size_t len)
+@@ -3244,12 +3469,16 @@ static bool run_token(char *t, char *err, size_t len)
  		return true;
  	}
  	if (strcmp(t, "splash") == 0) {		// the boot screen (last in a script: nothing redraws over it)
@@ -2168,7 +2604,7 @@ index e8783fb..33ed3df 100644
  		ui_draw_splash(board.name, "a1b2c3d4", l1, l2);
  		return true;
  	}
-@@ -3438,3 +3663,20 @@ bool sim_run(const char *script, char *err, size_t err_len)
+@@ -3438,3 +3667,20 @@ bool sim_run(const char *script, char *err, size_t err_len)
  	(void)cur_map;
  	return true;
  }

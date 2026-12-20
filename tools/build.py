@@ -114,6 +114,9 @@ def finish(tree, dist, sums):
     shutil.copy(ROOT / 'LICENSE', dist / 'LICENSE-Capsule-Plus.txt')
     shutil.copy(tree / 'LICENSE', dist / 'LICENSE-base-firmware.txt')
     shutil.copy(ROOT / 'fonts' / 'OFL.txt', dist / 'LICENSE-Michroma-OFL.txt')
+    # the Bubble look's Saira Semi Condensed Bold (src/core/ui/fonts/saira_bold.inc): the same license, its own notice
+    ofl = (tree / 'LICENSES' / 'OFL-1.1.txt').read_text().split('\n', 1)[1]
+    (dist / 'LICENSE-Saira-OFL.txt').write_text('Copyright 2018 The Saira Project Authors (https://github.com/Omnibus-Type/Saira)\n' + ofl)
     for f in sorted(dist.iterdir()):
         print('  %-44s %8d' % (f.name, f.stat().st_size))
 
