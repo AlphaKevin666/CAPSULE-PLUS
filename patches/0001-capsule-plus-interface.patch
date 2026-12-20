@@ -1,3 +1,53 @@
+diff --git a/core/ui/ui_app.c b/core/ui/ui_app.c
+index a533490..47efc7f 100644
+--- a/core/ui/ui_app.c
++++ b/core/ui/ui_app.c
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright (c) 2026 The RadioFoundry Authors
++// Copyright (c) 2026 Capsule+ (W5ADH) (changes)
+ // The UI's behavior (docs/ux/information-architecture.md, docs/spec/ui.md): the navigation stack, the keys with
+ // one meaning everywhere (P3), Home, quick settings, banners and interruptions, key lock, Recent. No RTOS: ui.c
+ // runs it in the UI task and the host simulator runs it on a PC.
+@@ -30,6 +31,12 @@
+ #endif
+ #if CONFIG_HOTSPOT
+ #include "hotspot/hotspot.h"
++
++// Capsule+ (hud_ui.inc): Home's own screens
++bool hud_home_key(const input_event_t *ev, const radio_view_t *v);
++bool hud_tick(const radio_view_t *v, uint32_t now_ms);
++void hud_go_home(void);
++
+ #endif
+ 
+ #define UI_STACK_MAX		6
+@@ -236,6 +243,7 @@ void ui_go_home(void)
+ 	cp_question_gone(1);
+ 	left(1);
+ 	sp = 0;
++	hud_go_home();
+ 	ui_st.quick_edit = false;
+ 	entry_cancel();
+ 	update_focus_target();
+@@ -1110,6 +1118,8 @@ static bool talk_step(int dir)
+ 
+ bool ui_home_key(const input_event_t *ev)
+ {
++	if (hud_home_key(ev, view))
++		return true;
+ #if CONFIG_DUAL_WATCH
+ 	if (ui_dual_home_key(ev))
+ 		return true;
+@@ -2547,6 +2557,8 @@ bool ui_app_tick(const radio_view_t *v, uint32_t now_ms)
+ 	if (ui_dual_tick(v, now_ms))
+ 		dirty = true;
+ #endif
++	if (hud_tick(v, now_ms))
++		dirty = true;
+ 	if (scanning != ui_st.scanning && (ui_svc_features() & UI_FEAT_SCAN)) {
+ 		ui_st.scanning = scanning;
+ 		dirty = true;
 diff --git a/core/ui/ui_menus.c b/core/ui/ui_menus.c
 index 7b1c44e..380369e 100644
 --- a/core/ui/ui_menus.c
