@@ -81,6 +81,9 @@ def prepare(tree, version, board):
 VARIANTS = ('', 'es')
 
 
+BUILD_OPTION = {'md380': 'BAND=uhf', 'mduv380': 'POWER=5w'}
+
+
 def package(tree, board, version, dist, variant, sums):
     dist.mkdir(parents=True, exist_ok=True)
     tmp = tree / 'build' / 'release'
@@ -89,6 +92,10 @@ def package(tree, board, version, dist, variant, sums):
     commit = out('git', 'rev-parse', 'HEAD', cwd=ROOT) if (ROOT / '.git').exists() else out('git', 'rev-parse', 'HEAD', cwd=tree)
     bdir = board + ('-' + variant if variant else '')
     extra = ['--variant', variant] if variant else []
+    # the TYT radios' default builds (UHF, 5 W) say so in the manifest: the flasher installs an image only when it
+    # declares the build its radio entry asks for (radios.json fixed_options)
+    if board in BUILD_OPTION:
+        extra += ['--build-option', BUILD_OPTION[board]]
     run('python3', 'tools/release.py', '--board', board, '--version', 'v' + version, '--git', commit, *extra,
         '--bin', f'build/{bdir}/rfoundry_{board}.bin', '--out', tmp, cwd=tree)
     stem = 'capsule-plus-%s-%s' % (bdir, version)
