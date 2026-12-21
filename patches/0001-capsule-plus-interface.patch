@@ -2083,7 +2083,7 @@ index ec79772..e63d384 100644
  } ui_scr_t;
  
 diff --git a/core/ui/ui_screens.c b/core/ui/ui_screens.c
-index 16ac72e..29be4cb 100644
+index 16ac72e..78b10a5 100644
 --- a/core/ui/ui_screens.c
 +++ b/core/ui/ui_screens.c
 @@ -1,5 +1,6 @@
@@ -2125,8 +2125,8 @@ index 16ac72e..29be4cb 100644
 +static void custom_palette(void);
 +static void bub_hc_map(void);
 +static bool cu_home(const radio_view_t *v, const ui_state_t *s);
-+static bool cu_list(const radio_view_t *v, const ui_state_t *s, const ui_list_t *l);
-+static bool cu_quick(const radio_view_t *v, const ui_state_t *s);
++static bool __attribute__((unused)) cu_list(const radio_view_t *v, const ui_state_t *s, const ui_list_t *l);
++static bool __attribute__((unused)) cu_quick(const radio_view_t *v, const ui_state_t *s);
 +#if CONFIG_DUAL_WATCH
 +static bool cu_home_dual(const radio_view_t *v, const ui_state_t *s);
 +#endif
@@ -2194,7 +2194,7 @@ index 16ac72e..29be4cb 100644
  
  void ui_draw_list(const radio_view_t *v, const ui_state_t *s, const ui_list_t *l)
  {
-+#if CONFIG_UI_BUBBLE
++#if CONFIG_UI_BUBBLE && CONFIG_FONT_XL	// the big screens' Bubble pages (the small screens draw theirs in hud_list)
 +	if (custom_ui_enabled() && gfx_height() >= 300 && cu_list(v, s, l))	// Capsule+: the Bubble look (the small screens: hud_list)
 +		return;
 +#endif
@@ -2207,7 +2207,7 @@ index 16ac72e..29be4cb 100644
  
  void ui_draw_quick(const radio_view_t *v, const ui_state_t *s)
  {
-+#if CONFIG_UI_BUBBLE
++#if CONFIG_UI_BUBBLE && CONFIG_FONT_XL
 +	if (custom_ui_enabled() && gfx_height() >= 300 && cu_quick(v, s))	// Capsule+: the Bubble look (the small screens: hud_quick)
 +		return;
 +#endif
