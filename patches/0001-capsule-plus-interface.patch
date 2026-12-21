@@ -80,6 +80,52 @@ index b7000a5..bbf3ceb 100644
 +# Capsule+: satellite tracking (orbit data loaded over the cable, core/satellite)
 +CONFIG_SATELLITE_TLE ?= y
 +CONFIG_UI_BUBBLE ?= y
+diff --git a/boards/md380/config.mk b/boards/md380/config.mk
+index 9af5650..7706e19 100644
+--- a/boards/md380/config.mk
++++ b/boards/md380/config.mk
+@@ -8,6 +8,18 @@
+ CONFIG_DISPLAY_INSET ?= 0
+ CONFIG_DISPLAY_INSET_TOP ?= 1
+ CONFIG_DISPLAY_INSET_LEFT ?= 2
++# Capsule+: the same feature set as the DM-32UV image (boards/dm32/config.mk), English only for now: left out are
++# the single-frequency and split repeaters, over-the-air zone sharing, and the optional services on the network link
++CONFIG_LANG_ES ?= n
++CONFIG_SFR ?= n
++CONFIG_HOTSPOT_SPLIT ?= n
++CONFIG_ZONE_SHARE ?= n
++CONFIG_NET_HTTP ?= n
++CONFIG_NET_WEBCTL ?= n
++CONFIG_NET_RIGCTL ?= n
++CONFIG_NET_USRP ?= n
++CONFIG_NET_APRSIS ?= n
++CONFIG_SNMP ?= n
+ # The FM TX tones (roger beep, 1750 Hz burst), DTMF and APRS AFSK need a TX tone path through the HR_C5000 or the PC7 PWM:
+ # not written
+ CONFIG_FM_TX_TONES ?= n
+diff --git a/boards/mduv380/config.mk b/boards/mduv380/config.mk
+index dfbd1ec..6e3a9e7 100644
+--- a/boards/mduv380/config.mk
++++ b/boards/mduv380/config.mk
+@@ -9,6 +9,18 @@
+ CONFIG_DISPLAY_INSET ?= 0
+ CONFIG_DISPLAY_INSET_TOP ?= 1
+ CONFIG_DISPLAY_INSET_LEFT ?= 2
++# Capsule+: the same feature set as the DM-32UV image (boards/dm32/config.mk), English only for now: left out are
++# the single-frequency and split repeaters, over-the-air zone sharing, and the optional services on the network link
++CONFIG_LANG_ES ?= n
++CONFIG_SFR ?= n
++CONFIG_HOTSPOT_SPLIT ?= n
++CONFIG_ZONE_SHARE ?= n
++CONFIG_NET_HTTP ?= n
++CONFIG_NET_WEBCTL ?= n
++CONFIG_NET_RIGCTL ?= n
++CONFIG_NET_USRP ?= n
++CONFIG_NET_APRSIS ?= n
++CONFIG_SNMP ?= n
+ # APRS receive takes the HR_C6000's FM receive audio from the I2S stream (docs/spec/aprs.md 5.3). The iGate (RF to
+ # APRS-IS through tools/aprs_gate.py, 1.9 KB) is off by default
+ CONFIG_APRS_IGATE ?= n
 diff --git a/config/features.mk b/config/features.mk
 index 8f2f7d3..9e5b777 100644
 --- a/config/features.mk
