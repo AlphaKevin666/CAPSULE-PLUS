@@ -682,6 +682,11 @@ static void cu_strip(const radio_view_t *v, const ui_state_t *s, radio_state_t s
 // hint row does
 static void cu_bar(const ui_state_t *s, const char *left, const char *mid, const char *right)
 {
+	if (s->restricted && ui_frame()->scr == SCR_HOME) {	// Capsule+ Restricted Mode, as hud_keys
+		left = "FAVS";
+		mid = "";
+		right = "LOCKED";
+	}
 	const font_t *big = ui_layout.medium;
 	int w = gfx_width(), h = gfx_height();
 	int y = h - CU_BAR_H - CU_STRIP_Y;

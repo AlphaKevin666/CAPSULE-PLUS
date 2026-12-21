@@ -683,6 +683,10 @@ static int hud_title(int y, const char *name, const char *right, color_t rcol)
 // Two bracketed soft keys, the left amber and the right cyan (a toast takes the bar as in hud_bar)
 static void hud_keys(const ui_state_t *s, const char *left, const char *right)
 {
+	if (s->restricted && ui_frame()->scr == SCR_HOME) {	// Restricted Mode: OK opens Favorites, hold OK to unlock
+		left = "FAVS";
+		right = "LOCKED";
+	}
 #if CONFIG_UI_BUBBLE
 	if (BUB_ON()) {
 		bub_bar(s, left, "", right);
@@ -2382,6 +2386,21 @@ void ui_hud_page_big(int *y, const char *left, int tone, const char *right)
 	else
 		hud_text(hs(24), w / 2, cy, hp_s, c, HC, bw - (sm ? 10 : 24));
 	*y += ph + (sm ? 2 : 6);
+}
+
+// A PIN's four places as boxes: filled for each digit typed (the fonts have no masking character in common)
+void ui_hud_page_pins(int *y, int typed)
+{
+	bool sm = hud_small();
+	int bs = sm ? 12 : 26, gap = sm ? 8 : 16, w = gfx_width(), x = (w - 4 * bs - 3 * gap) / 2;
+	for (int i = 0; i < 4; i++, x += bs + gap) {
+		color_t c = i < typed ? (typed == 4 ? hc.rx : hc.amber) : hc.line;
+		gfx_fill(x, *y, bs, 2, c), gfx_fill(x, *y + bs - 2, bs, 2, c);
+		gfx_fill(x, *y, 2, bs, c), gfx_fill(x + bs - 2, *y, 2, bs, c);
+		if (i < typed)
+			gfx_fill(x + 5, *y + 5, bs - 10, bs - 10, c);
+	}
+	*y += bs + (sm ? 3 : 10);
 }
 
 void ui_hud_page_end(const char *left, const char *right)

@@ -156,6 +156,11 @@ static void bub_strip(const radio_view_t *v, const ui_state_t *s)
 
 static void bub_bar(const ui_state_t *s, const char *left, const char *mid, const char *right)
 {
+	if (s->restricted && ui_frame()->scr == SCR_HOME) {	// Restricted Mode, as hud_keys
+		left = "FAVS";
+		mid = "";
+		right = "LOCKED";
+	}
 	if (hud_small()) {
 		bub_bar_small(s, left, right);
 		return;
