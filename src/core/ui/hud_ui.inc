@@ -3133,8 +3133,10 @@ static void hud_icon(int kind, int cx, int cy, color_t c)
 
 static bool hud_list(const radio_view_t *v, const ui_state_t *s, const ui_list_t *l)
 {
-	if (!hud_active() || l->body != NULL || l->header != NULL)
-		return false;	// text pages and search results keep their own layout
+	// text pages and search results keep their own layout; a list with a short note over it (Nearby repeaters' "No
+	// located channels in range") is drawn here, the note under the title
+	if (!hud_active() || l->header != NULL || (l->body != NULL && (l->count == 0 || strlen(l->body) > 64)))
+		return false;
 	if (hud_small())
 		return hsm_list(v, s, l);	// in either look
 	if (!hud_drawn())
@@ -3151,6 +3153,10 @@ static bool hud_list(const radio_view_t *v, const ui_state_t *s, const ui_list_t
 	if (title != NULL && title[0]) {
 		hud_upper(tt, sizeof tt, title);
 		top = hud_title(HUD_BODY_Y, tt, NULL, 0);
+	}
+	if (l->body != NULL && l->body[0]) {
+		hud_upper(tt, sizeof tt, l->body);
+		top += 6 + 13 * hud_text2(11, HUD_PAD + 6, top + 7, 13, tt, hc.amber, w - 2 * HUD_PAD - 12);
 	}
 	int rowh = 48, rows = (bot - top) / rowh;
 	if (rows < 1)

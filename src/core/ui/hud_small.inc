@@ -372,6 +372,11 @@ static __attribute__((noinline)) bool hsm_list(const radio_view_t *v, const ui_s
 		hud_upper(tt, sizeof tt, title);
 		top = hud_title(HUD_BODY_Y, tt, NULL, 0);
 	}
+	if (l->body != NULL && l->body[0]) {	// a list's short note, as hud_list
+		hud_upper(tt, sizeof tt, l->body);
+		hud_text(9, 4, top + 5, tt, hc.amber, HL, w - 8);
+		top += 11;
+	}
 	int rowh = 21, rows = (bot - top) / rowh;
 	if (rows < 1)
 		rows = 1;

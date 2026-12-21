@@ -1347,8 +1347,9 @@ static __attribute__((noinline)) bool cu_home(const radio_view_t *v, const ui_st
 static __attribute__((noinline)) bool cu_list(const radio_view_t *v, const ui_state_t *s, const ui_list_t *l)
 {
 	cu_pal();
-	if (l->body != NULL || l->header != NULL || gfx_width() < 200 || gfx_height() < 300)
-		return false;	// text pages and search results keep their own layout
+	if ((l->body != NULL && (l->count == 0 || strlen(l->body) > 64)) || l->header != NULL || gfx_width() < 200 ||
+	    gfx_height() < 300)
+		return false;	// text pages and search results keep their own layout; a short note over a list is drawn
 	const ui_layout_t *L = &ui_layout;
 	int w = gfx_width(), h = gfx_height();
 	int top = CU_BODY_Y, bot = h - CU_BAR_H - CU_STRIP_Y - CU_GAP;
@@ -1358,6 +1359,13 @@ static __attribute__((noinline)) bool cu_list(const radio_view_t *v, const ui_st
 		rows = 1;
 	gfx_clear(CU_BG);
 	cu_strip(v, s, v->state, NULL);
+	if (l->body != NULL && l->body[0]) {	// Capsule+: the list's short note (Nearby repeaters), over the rows
+		cu_text(L->small, CU_STRIP_X_PAD + 6, top + L->small->h / 2, l->body, CU_AMBER, CU_LEFT, w - 2 * CU_STRIP_X_PAD - 12);
+		top += L->small->h + 6;
+		rows = (bot - top + CU_GAP) / step;
+		if (rows < 1)
+			rows = 1;
+	}
 
 	uint16_t first = l->top != NULL ? *l->top : 0;
 	if (l->focus < first)

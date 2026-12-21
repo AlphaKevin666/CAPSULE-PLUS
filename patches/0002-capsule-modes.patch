@@ -3105,7 +3105,7 @@ index 5f2bce1..e10d3ba 100644
  		m->cand_q = q;
  		m->cand_sync = which;
 diff --git a/core/app/app.c b/core/app/app.c
-index 28e7d83..277104b 100644
+index 28e7d83..20cc012 100644
 --- a/core/app/app.c
 +++ b/core/app/app.c
 @@ -1,5 +1,6 @@
@@ -3115,7 +3115,14 @@ index 28e7d83..277104b 100644
  // The application: the start-up task brings up the board and starts the core tasks, then stays on as housekeeping
  // (power switch watch).
  //
-@@ -27,8 +28,12 @@
+@@ -21,14 +22,19 @@
+ // redraw never delays a key scan.
+ #include "board.h"
+ #include "hal_time.h"
++#include "app/watchdog.h"	// Capsule+: the stall check
+ #include "codeplug/codeplug.h"
+ #include "storage/storage.h"
+ #include "settings/settings.h"
  #include "radio/radio.h"
  #include "input/input.h"
  #include "ui/ui.h"
@@ -3128,7 +3135,7 @@ index 28e7d83..277104b 100644
  #if CONFIG_HOSTLINK
  #include "hostlink/hostlink.h"
  #endif
-@@ -50,7 +55,9 @@
+@@ -50,7 +56,9 @@
  #define START_TASK_PRIORITY	5
  // words: the radio core's set-up runs here at boot (radio_sm_init, 584 bytes of frame on an HR_C7000 radio, then the APRS
  // identity load or a DMR VFO's contact search down to the flash driver); 512 left that radio 88 bytes (make stack-check)
@@ -3138,7 +3145,17 @@ index 28e7d83..277104b 100644
  #define HOUSEKEEPING_MS		100
  #define POWER_OFF_TX_MS		200	// after the PTT release, before the latch drops
  #define POWER_OFF_DEREG_MS	3000	// at most this long for the ARS deregistration (gotcha 7.4)
-@@ -115,7 +122,14 @@ static void startup_task(void *arg)
+@@ -60,6 +68,9 @@
+ // is the UI's auto power off, and the knob may still hold the supply: then the radio carries on and says so
+ static void power_off(bool knob)
+ {
++#if CONFIG_WATCHDOG && CONFIG_CRASH_LOG
++	watchdog_task_pause(WATCHDOG_TASK_HOUSE);	// it waits here for the supply to go: not a stall
++#endif
+ 	radio_req_ptt(false);		// stop any transmission first
+ 	radio_req_power_off();		// then what has to go out before the supply drops (ARS deregistration)
+ 	hal_delay_ms(POWER_OFF_TX_MS);
+@@ -115,7 +126,14 @@ static void startup_task(void *arg)
  	}
  	codeplug_accept((cp->cp_flags & SETTINGS_CP_ACCEPTED) != 0);
  	board_rx_ext_set((cp->cp_flags & SETTINGS_CP_RX_EXT) != 0);	// before the radio core checks the stored VFO against the bands
@@ -3153,6 +3170,76 @@ index 28e7d83..277104b 100644
  	codeplug_init();
  	board.radio->init();
  	radio_core_start();
+@@ -142,6 +160,9 @@ static void startup_task(void *arg)
+ 
+ 	for (;;) {
+ 		hal_delay_ms(HOUSEKEEPING_MS);
++#if CONFIG_WATCHDOG && CONFIG_CRASH_LOG
++		watchdog_task_pass_id(WATCHDOG_TASK_HOUSE, hal_millis());	// Capsule+: the stall check (watchdog.h)
++#endif
+ 		settings_poll(hal_millis());	// saves here, so no other task waits for the flash
+ 		storage_job_poll();		// and the codeplug writes the UI asks for (save to channel, factory reset)
+ 		accept_sync();
+diff --git a/core/app/watchdog.c b/core/app/watchdog.c
+index 8afad86..30bc1ef 100644
+--- a/core/app/watchdog.c
++++ b/core/app/watchdog.c
+@@ -53,6 +53,24 @@ void watchdog_task_pass(uint32_t now_ms)
+ 	st.passed = true;
+ }
+ 
++static uint32_t pass_id_ms[2];
++static uint8_t pass_id_on;	// a bit per task once it has passed
++static const uint32_t pass_id_limit[2] = { 30000u, 60000u };
++
++void watchdog_task_pass_id(uint8_t id, uint32_t now_ms)
++{
++	if (id < 2) {
++		pass_id_ms[id] = now_ms;
++		pass_id_on |= (uint8_t)(1u << id);
++	}
++}
++
++void watchdog_task_pause(uint8_t id)
++{
++	if (id < 2)
++		pass_id_on &= (uint8_t)~(1u << id);
++}
++
+ bool watchdog_stalled(uint32_t now_ms)
+ {
+ 	return st.passed && !st.starving && now_ms - st.last_pass_ms >= WATCHDOG_STALL_MS;
+@@ -69,6 +87,11 @@ void watchdog_tick(void)
+ 	if (watchdog_stalled(now) && hal_watchdog_timeout_ms() != 0) {	// as the hang check: not with the watchdog stopped
+ 		hal_crash_hang(CRASH_KIND_STALL, now - st.last_pass_ms);
+ 	}
++	for (uint8_t id = 0; id < 2; id++) {	// Capsule+: the radio task, housekeeping
++		if ((pass_id_on & (1u << id)) && !st.starving && hal_watchdog_timeout_ms() != 0 &&
++		    now - pass_id_ms[id] >= pass_id_limit[id])
++			hal_crash_hang(CRASH_KIND_STALL, (id + 1u) * 1000000u + (now - pass_id_ms[id]) % 1000000u);
++	}
+ }
+ #endif
+ 
+diff --git a/core/app/watchdog.h b/core/app/watchdog.h
+index 9ceebde..6a7e5ea 100644
+--- a/core/app/watchdog.h
++++ b/core/app/watchdog.h
+@@ -42,6 +42,14 @@ void watchdog_kick(uint32_t now_ms);
+ void watchdog_clear_gap(void);
+ // The host link's task, on every pass of its loop (5 ms at most apart while it works)
+ void watchdog_task_pass(uint32_t now_ms);
++// Capsule+: the same stall check for the radio task (WATCHDOG_TASK_RADIO, 30 s) and the start-up task's housekeeping
++// loop (WATCHDOG_TASK_HOUSE, 60 s: it watches the power knob). Each pass notes the time; a task that stops passing
++// (blocked for good: waiting, so the idle task still feeds) leaves a stall record, every task's place in it, and
++// restarts the radio. The record's milliseconds carry which task: + 1000000 the radio task, + 2000000 housekeeping
++enum { WATCHDOG_TASK_RADIO = 0, WATCHDOG_TASK_HOUSE = 1 };
++void watchdog_task_pass_id(uint8_t id, uint32_t now_ms);
++// Not checked until its next pass (the power-off sequence, which waits for the supply to go)
++void watchdog_task_pause(uint8_t id);
+ // The stall check's test: true once the host link's task last passed WATCHDOG_STALL_MS ago or more, after its first
+ // pass and unless a bench test starves the watchdog
+ bool watchdog_stalled(uint32_t now_ms);
 diff --git a/core/aprs/afsk.c b/core/aprs/afsk.c
 index 14f090e..783d8d0 100644
 --- a/core/aprs/afsk.c
@@ -43489,7 +43576,7 @@ index 72bec1a..86b604b 100644
  // Hotspot frequencies the board can use: RX in a band, TX in a band that allows transmit (the amateur band plan does
  // not apply, docs/spec/gotchas.md 8.7)
 diff --git a/core/radio/radio_task.c b/core/radio/radio_task.c
-index 05b8459..49935c3 100644
+index 05b8459..5f36ff7 100644
 --- a/core/radio/radio_task.c
 +++ b/core/radio/radio_task.c
 @@ -1,5 +1,6 @@
@@ -43499,7 +43586,7 @@ index 05b8459..49935c3 100644
  // Copyright (c) 2026 Capsule+ (W5ADH) (changes)
  // The radio core's task: a request queue in front of the state machine (radio_sm.c), a status poll every
  // RADIO_POLL_MS, the DMR call stack every RADIO_TICK_MS, and a snapshot of the view that other tasks copy under a
-@@ -7,10 +8,14 @@
+@@ -7,10 +8,15 @@
  // so the host link's MMDVM replies stay fast (docs/testing/mmdvm-audit.md A-15).
  #include <string.h>
  #include "radio/radio.h"
@@ -43507,6 +43594,7 @@ index 05b8459..49935c3 100644
  #include "radio/radio_sm.h"
  #include "radio/radio_trunk.h"
  #include "hal_time.h"
++#include "app/watchdog.h"	// Capsule+: the stall check
  #include "config.h"
 +#if CONFIG_MONITOR_SCAN
 +#include "board.h"
@@ -43514,7 +43602,7 @@ index 05b8459..49935c3 100644
  #if CONFIG_HOTSPOT
  #include "hotspot/hotspot.h"
  #include "radio/radio_hotspot.h"
-@@ -21,6 +26,9 @@
+@@ -21,6 +27,9 @@
  #if CONFIG_DMR_DATA_CORE
  #include "dmr/dmrDataService.h"
  #endif
@@ -43524,7 +43612,7 @@ index 05b8459..49935c3 100644
  #if CONFIG_DMR_EMERGENCY
  #include "dmr/dmr_emergency.h"
  #endif
-@@ -46,21 +54,34 @@
+@@ -46,21 +55,34 @@
  
  // Task layout (see core/app/app.c for the whole picture)
  #define RADIO_TASK_PRIORITY	4
@@ -43559,7 +43647,7 @@ index 05b8459..49935c3 100644
  #if CONFIG_SATELLITE_TLE
  static radio_satellite_view_t shared_satellite_view;
  // A static for now, not pvPortMalloc: the RTOS heap holds every task stack and, where it is only the CPU RAM the statics
-@@ -80,6 +101,13 @@ static radio_p25_settings_t pending_p25;	// radio_req_p25_settings -> the radio
+@@ -80,6 +102,13 @@ static radio_p25_settings_t pending_p25;	// radio_req_p25_settings -> the radio
  #if CONFIG_NXDN
  static radio_nxdn_settings_t pending_nxdn;	// radio_req_nxdn_settings -> the radio task, under view_lock
  #endif
@@ -43573,7 +43661,7 @@ index 05b8459..49935c3 100644
  #if CONFIG_AIR_RAW
  static volatile bool bench_held, bench_keyed;	// published sm.air_bench, sm.bench_keyed
  static volatile uint8_t bench_ack;		// published sm.bench_seq
-@@ -107,11 +135,26 @@ static QueueHandle_t requests;
+@@ -107,11 +136,26 @@ static QueueHandle_t requests;
  
  static volatile uint32_t req_handled, req_dropped;
  
@@ -43601,7 +43689,7 @@ index 05b8459..49935c3 100644
  }
  
  #if CONFIG_DMR
-@@ -155,6 +198,21 @@ static void publish(void)
+@@ -155,6 +199,21 @@ static void publish(void)
  	shared_t3 = radio_t3v;
  #endif
  	shared_view = sm.view;
@@ -43623,7 +43711,17 @@ index 05b8459..49935c3 100644
  #if CONFIG_SATELLITE_TLE
  	shared_satellite_view.tracking = sm.satellite_view;
  	if (satellite_mode == SAT_WATCH) {
-@@ -308,7 +366,10 @@ static void radio_task(void *arg)
+@@ -290,6 +349,9 @@ static void radio_task(void *arg)
+ 	TickType_t next_tick = xTaskGetTickCount() + tick_period;
+ 
+ 	for (;;) {
++#if CONFIG_WATCHDOG && CONFIG_CRASH_LOG
++		watchdog_task_pass_id(WATCHDOG_TASK_RADIO, hal_millis());	// Capsule+: the stall check (watchdog.h)
++#endif
+ 		TickType_t due = (int32_t)(next_tick - next_poll) < 0 ? next_tick : next_poll;
+ 		int32_t left = (int32_t)(due - xTaskGetTickCount());
+ 		radio_req_t req;
+@@ -308,7 +370,10 @@ static void radio_task(void *arg)
  					xSemaphoreTake(view_lock, portMAX_DELAY);
  					p = pending_p25;
  					xSemaphoreGive(view_lock);
@@ -43635,7 +43733,7 @@ index 05b8459..49935c3 100644
  					radio_sm_request(&sm, &req, hal_millis());
  #endif
  #if CONFIG_NXDN
-@@ -317,8 +378,46 @@ static void radio_task(void *arg)
+@@ -317,8 +382,46 @@ static void radio_task(void *arg)
  					xSemaphoreTake(view_lock, portMAX_DELAY);
  					n = pending_nxdn;
  					xSemaphoreGive(view_lock);
@@ -43644,7 +43742,7 @@ index 05b8459..49935c3 100644
 +						radio_nxdn_set_quick(&n, (uint8_t)req.arg, sm.view.vfo);
 +					else
 +						radio_nxdn_set_settings(&n);
-+					radio_sm_request(&sm, &req, hal_millis());
+ 					radio_sm_request(&sm, &req, hal_millis());
 +#endif
 +#if CONFIG_YSF
 +				} else if (req.type == RREQ_YSF_SET) {
@@ -43656,7 +43754,7 @@ index 05b8459..49935c3 100644
 +						radio_ysf_set_quick(&y, (uint8_t)req.arg, sm.view.vfo);
 +					else
 +						radio_ysf_set_settings(&y);
- 					radio_sm_request(&sm, &req, hal_millis());
++					radio_sm_request(&sm, &req, hal_millis());
 +#endif
 +#if CONFIG_MONITOR_SCAN
 +				} else if (req.type == RREQ_MONITOR_SCAN_START) {
@@ -43683,7 +43781,7 @@ index 05b8459..49935c3 100644
  #endif
  				} else if (req.type == RREQ_SETTINGS) {
  					apply_pending_settings();
-@@ -339,23 +438,20 @@ static void radio_task(void *arg)
+@@ -339,23 +442,20 @@ static void radio_task(void *arg)
  		TickType_t now = xTaskGetTickCount();
  		if (woken || (int32_t)(now - next_tick) >= 0) {
  			radio_sm_tick(&sm, hal_millis());
@@ -43714,7 +43812,7 @@ index 05b8459..49935c3 100644
  		}
  		publish();
  	}
-@@ -368,8 +464,8 @@ static void data_lock(void) { vTaskSuspendAll(); }
+@@ -368,8 +468,8 @@ static void data_lock(void) { vTaskSuspendAll(); }
  static void data_unlock(void) { (void)xTaskResumeAll(); }
  #endif
  
@@ -43725,7 +43823,7 @@ index 05b8459..49935c3 100644
  static void copy_lock(void) { vTaskSuspendAll(); }
  static void copy_unlock(void) { (void)xTaskResumeAll(); }
  #endif
-@@ -392,11 +488,17 @@ void radio_core_start(void)
+@@ -392,11 +492,17 @@ void radio_core_start(void)
  #if CONFIG_POSITION
  	position_set_lock(copy_lock, copy_unlock);
  #endif
@@ -43743,7 +43841,7 @@ index 05b8459..49935c3 100644
  #endif
  	view_lock = xSemaphoreCreateMutex();
  	requests = xQueueCreate(RADIO_QUEUE_LEN, sizeof(radio_req_t));
-@@ -420,6 +522,18 @@ void radio_core_start(void)
+@@ -420,6 +526,18 @@ void radio_core_start(void)
  	shared_t3 = radio_t3v;
  #endif
  	shared_view = sm.view;
@@ -43762,7 +43860,7 @@ index 05b8459..49935c3 100644
  	shared_serial = sm.serial;
  	shared_settings = sm.set;
  #if CONFIG_HOTSPOT
-@@ -445,6 +559,39 @@ void radio_get_view(radio_view_t *v)
+@@ -445,6 +563,39 @@ void radio_get_view(radio_view_t *v)
  	xSemaphoreGive(view_lock);
  }
  
@@ -43802,7 +43900,7 @@ index 05b8459..49935c3 100644
  void radio_get_channel_profile(channel_t *ch)
  {
  	if (ch == NULL)
-@@ -661,11 +808,7 @@ bool radio_req_satellite_tracking(uint8_t mode, uint8_t record_index)
+@@ -661,11 +812,7 @@ bool radio_req_satellite_tracking(uint8_t mode, uint8_t record_index)
  	if (requests == NULL)
  		return false;
  	radio_req_t req = { .type = RREQ_SATELLITE_TRACK, .arg = mode, .arg2 = record_index };
@@ -43815,7 +43913,7 @@ index 05b8459..49935c3 100644
  }
  void radio_req_satellite_arm(void) { post(RREQ_SATELLITE_ARM, 0, 0); }
  #endif
-@@ -684,12 +827,114 @@ radio_vfo_copy_t radio_req_vfo_copy_checked(void)
+@@ -684,12 +831,114 @@ radio_vfo_copy_t radio_req_vfo_copy_checked(void)
  	return r;
  }
  void radio_req_vfo_set(uint32_t hz) { post(RREQ_VFO_SET, (int32_t)hz, 0); }
@@ -43930,7 +44028,7 @@ index 05b8459..49935c3 100644
  void radio_req_monitor_held_up(void) { post(RREQ_MONITOR, 2, pdMS_TO_TICKS(50)); }
  void radio_req_power(int8_t dir) { post(RREQ_POWER, dir, 0); }
  void radio_req_squelch(int8_t dir) { post(RREQ_SQUELCH, dir, 0); }
-@@ -697,10 +942,14 @@ void radio_req_squelch(int8_t dir) { post(RREQ_SQUELCH, dir, 0); }
+@@ -697,10 +946,14 @@ void radio_req_squelch(int8_t dir) { post(RREQ_SQUELCH, dir, 0); }
  void radio_req_volume(uint8_t step) { post(RREQ_VOLUME, step, pdMS_TO_TICKS(50)); }
  void radio_req_volume_override(int8_t step) { post(RREQ_VOLUME_OVERRIDE, step, pdMS_TO_TICKS(50)); }
  void radio_req_volume_hold(bool hold) { post(RREQ_VOLUME_HOLD, hold, pdMS_TO_TICKS(50)); }
@@ -43945,7 +44043,7 @@ index 05b8459..49935c3 100644
  void radio_req_tone(uint8_t which, subtone_t tone) { post(RREQ_TONE, radio_tone_arg(which, tone), 0); }
  #if CONFIG_DMR
  void radio_req_reply_cancel(void) { post(RREQ_REPLY_CANCEL, 0, 0); }
-@@ -734,11 +983,15 @@ static void post_pair(uint8_t type, int32_t arg, uint32_t arg2, TickType_t wait)
+@@ -734,11 +987,15 @@ static void post_pair(uint8_t type, int32_t arg, uint32_t arg2, TickType_t wait)
  	send(&req, wait);
  }
  
@@ -43963,7 +44061,7 @@ index 05b8459..49935c3 100644
  {
  	if (view_lock == NULL) {
  		return;
-@@ -746,11 +999,13 @@ void radio_req_p25_settings(const radio_p25_settings_t *s)
+@@ -746,11 +1003,13 @@ void radio_req_p25_settings(const radio_p25_settings_t *s)
  	xSemaphoreTake(view_lock, portMAX_DELAY);
  	pending_p25 = *s;
  	xSemaphoreGive(view_lock);
@@ -43979,7 +44077,7 @@ index 05b8459..49935c3 100644
  {
  	if (view_lock == NULL) {
  		return;
-@@ -758,8 +1013,30 @@ void radio_req_nxdn_settings(const radio_nxdn_settings_t *s)
+@@ -758,8 +1017,30 @@ void radio_req_nxdn_settings(const radio_nxdn_settings_t *s)
  	xSemaphoreTake(view_lock, portMAX_DELAY);
  	pending_nxdn = *s;
  	xSemaphoreGive(view_lock);
@@ -44011,7 +44109,7 @@ index 05b8459..49935c3 100644
  #endif
  
  #if CONFIG_AIR_RAW
-@@ -798,9 +1075,23 @@ static bool bench_tx(bool on, uint16_t max_ms)
+@@ -798,9 +1079,23 @@ static bool bench_tx(bool on, uint16_t max_ms)
  static const debuglink_air_core_t bench_core = { bench_enter, bench_leave, bench_tx };
  #endif
  
@@ -44036,7 +44134,7 @@ index 05b8459..49935c3 100644
  {
  	if (n == 0)
  		post_pair(RREQ_SCOPE, 0, tune_hz, 0);
-@@ -919,6 +1210,11 @@ void radio_req_power_off_cancel(void)
+@@ -919,6 +1214,11 @@ void radio_req_power_off_cancel(void)
  	post(RREQ_POWER_OFF, 1, pdMS_TO_TICKS(50));
  }
  
@@ -64803,7 +64901,7 @@ index ad379c3..348e299 100644
  	ui_draw_banner(&ui_st);
  }
 diff --git a/core/ui/ui_menus.c b/core/ui/ui_menus.c
-index c4be1fe..4e5b664 100644
+index c4be1fe..5226328 100644
 --- a/core/ui/ui_menus.c
 +++ b/core/ui/ui_menus.c
 @@ -1,6 +1,7 @@
@@ -68694,7 +68792,7 @@ index c4be1fe..4e5b664 100644
  	ui_crash_t c;
  	if (!ui_svc_crash_get(&c)) {
  		sb_str(&b, TR(CRASH_BODY_NONE, "No crash recorded."));
-@@ -6076,229 +8507,1550 @@ static const ui_scr_def_t crash_to_screen = {
+@@ -6076,229 +8507,1554 @@ static const ui_scr_def_t crash_to_screen = {
  };
  #endif
  
@@ -68760,14 +68858,16 @@ index c4be1fe..4e5b664 100644
 +#define NEARBY_MAX 16u
 +typedef struct { uint32_t meters; uint16_t zone, pos, number; } nearby_result_t;
 +static nearby_result_t nearby_results[NEARBY_MAX];
-+static uint8_t nearby_n, nearby_range = 1;
-+static bool nearby_all, nearby_fix;
++static uint8_t nearby_n, nearby_range = 2;	// Capsule+: 100 km and every zone to start, so a first look finds something
++static bool nearby_all = true, nearby_fix;
++static uint16_t nearby_located;	// channels in the scope with a location at all, in range or not
 +static const uint16_t nearby_km[] = { 25, 50, 100, 250, 500 };
 +
 +static void nearby_refresh(void)
 +{
 +	ui_position_t p;
 +	nearby_n = 0;
++	nearby_located = 0;
 +	nearby_fix = ui_svc_position(&p) && p.fix;
 +	if (!nearby_fix)
 +		return;
@@ -68789,6 +68889,7 @@ index c4be1fe..4e5b664 100644
 +			int32_t lat, lon;
 +			if (!codeplug_channel_location(n, &lat, &lon))
 +				continue;
++			nearby_located++;
 +			uint32_t m = ui_svc_gps_distance(p.lat_e7, p.lon_e7, lat, lon);
 +			if (m > (uint32_t)nearby_km[nearby_range] * 1000u)
 +				continue;
@@ -68838,6 +68939,7 @@ index c4be1fe..4e5b664 100644
 +static const char *nearby_body(void)
 +{
 +	return !nearby_fix ? TR(NEARBY_NO_FIX, "Waiting for GPS fix") :
++		!nearby_located ? "No channel has a location (codeplug editor)" :
 +		!nearby_n ? TR(NEARBY_NO_MATCH, "No located channels in range") :
 +		TR(NEARBY_RESULT_HINT, "Nearest first; OK to select");
 +}
@@ -70423,7 +70525,7 @@ index c4be1fe..4e5b664 100644
  
  // ======================= Settings by intent (information-architecture.md 6) =======================
  // CONFIG_UI_SETTINGS=n leaves the whole menu out (the settings keep their stored values; qdmr sets them)
-@@ -6306,7 +10058,8 @@ static const ui_scr_def_t tools_screen = {
+@@ -6306,7 +10062,8 @@ static const ui_scr_def_t tools_screen = {
  
  typedef enum { ST_TOGGLE, ST_LIST, ST_NUMBER, ST_ACTION } set_type_t;
  enum { SA_DIAG, SA_FIRMWARE, SA_CODEPLUG, SA_RESET, SA_MY_RADIO, SA_CRASH, SA_LANGUAGE, SA_HARDWARE, SA_FIXED_POS, SA_DATA_SERVICES,
@@ -70433,7 +70535,7 @@ index c4be1fe..4e5b664 100644
  
  typedef struct {
  	tr_id_t name;			// TRN; TR_NONE for a key's row (set_name)
-@@ -6344,7 +10097,6 @@ static const tr_id_t n_backlight[] = { TRX(SET_VALUE_BACKLIGHT_5S_20S, "5s/20s")
+@@ -6344,7 +10101,6 @@ static const tr_id_t n_backlight[] = { TRX(SET_VALUE_BACKLIGHT_5S_20S, "5s/20s")
  	TRN(SET_VALUE_BACKLIGHT_1M_DIM, "1m/dim"), TRN(SET_VALUE_BACKLIGHT_2M_DIM, "2m/dim"), TRN(VALUE_NEVER, "Never")
  };
  #if CONFIG_UI_COLOR
@@ -70441,7 +70543,7 @@ index c4be1fe..4e5b664 100644
  #if CONFIG_UI_BUBBLE
  // Capsule+ Visual style: the HUD, then Capsule's Bubble colour schemes (bubble_ui.inc)
  static const int16_t v_style[] = { UI_STYLE_HUD, UI_STYLE_HUD_AMBER, UI_STYLE_HUD_NIGHT, UI_STYLE_HUD_RED,
-@@ -6364,8 +10116,70 @@ static const tr_id_t n_style[] = { TRX(SET_VALUE_STYLE_HUD, "HUD"), TRX(SET_VALU
+@@ -6364,8 +10120,70 @@ static const tr_id_t n_style[] = { TRX(SET_VALUE_STYLE_HUD, "HUD"), TRX(SET_VALU
  	TRX(SET_VALUE_STYLE_CUSTOM_REDLINE, "Redline"), TRX(SET_VALUE_STYLE_CUSTOM_MONO, "Mono"),
  	TRX(SET_VALUE_STYLE_DRIVE_DARK, "Drive Night"), TRX(SET_VALUE_STYLE_DRIVE_LIGHT, "Drive Day") };
  #endif
@@ -70514,7 +70616,7 @@ index c4be1fe..4e5b664 100644
  static const int16_t v_accent[] = { UI_ACCENT_DEFAULT, UI_ACCENT_RED, UI_ACCENT_ORANGE, UI_ACCENT_YELLOW, UI_ACCENT_TEAL,
  				     UI_ACCENT_BLUE, UI_ACCENT_PURPLE, UI_ACCENT_PINK };
  static const tr_id_t n_accent[] = { TRN(VALUE_DEFAULT, "Default"), TRN(SET_VALUE_ACCENT_RED, "Red"),
-@@ -6379,9 +10193,17 @@ static const tr_id_t n_tot[] = { TRN(VALUE_OFF, "Off"), TRX(VALUE_30_S, "30 s"),
+@@ -6379,9 +10197,17 @@ static const tr_id_t n_tot[] = { TRN(VALUE_OFF, "Off"), TRX(VALUE_30_S, "30 s"),
  static const int16_t v_lock[] = { 0, 30, 60, 300 };
  static const tr_id_t n_lock[] = { TRN(VALUE_OFF, "Off"), TRX(VALUE_30_S, "30 s"), TRN(VALUE_1_MIN, "1 min"),
  	TRN(VALUE_5_MIN, "5 min") };
@@ -70534,7 +70636,7 @@ index c4be1fe..4e5b664 100644
  static const int16_t v_possend[] = { 0, 60, 300, 900 };
  #if CONFIG_POSITION
  // position_pref_t: where our position comes from. A computer's NMEA only where something takes it in
-@@ -6414,6 +10236,13 @@ static const int16_t v_keyfn_press[] = { KEYFN_DEFAULT, KEYFN_NONE, KEYFN_MONITO
+@@ -6414,6 +10240,13 @@ static const int16_t v_keyfn_press[] = { KEYFN_DEFAULT, KEYFN_NONE, KEYFN_MONITO
  #if CONFIG_DUAL_WATCH
  					 KEYFN_AB, KEYFN_DUAL_WATCH,
  #endif
@@ -70548,7 +70650,7 @@ index c4be1fe..4e5b664 100644
  };
  static const tr_id_t n_keyfn_press[] = { TRN(VALUE_DEFAULT, "Default"), TRN(KEYFN_VALUE_NOTHING, "Nothing"),
  	TRN(KEYFN_VALUE_MONITOR, "Monitor"), TRN(KEYFN_VALUE_TALK_TARGET, "Talk target"),
-@@ -6435,6 +10264,14 @@ static const tr_id_t n_keyfn_press[] = { TRN(VALUE_DEFAULT, "Default"), TRN(KEYF
+@@ -6435,6 +10268,14 @@ static const tr_id_t n_keyfn_press[] = { TRN(VALUE_DEFAULT, "Default"), TRN(KEYF
  #if CONFIG_DUAL_WATCH
  					     TRX(KEYFN_VALUE_A_B, "A/B"), TRN(WORD_DUAL_WATCH, "Dual watch"),
  #endif
@@ -70563,7 +70665,7 @@ index c4be1fe..4e5b664 100644
  };
  static const int16_t v_keyfn_hold[] = { KEYFN_DEFAULT, KEYFN_NONE, KEYFN_TALK_TARGET, KEYFN_POWER, KEYFN_ZONE_UP,
  					KEYFN_ZONE_DOWN, KEYFN_SCAN,
-@@ -6451,6 +10288,13 @@ static const int16_t v_keyfn_hold[] = { KEYFN_DEFAULT, KEYFN_NONE, KEYFN_TALK_TA
+@@ -6451,6 +10292,13 @@ static const int16_t v_keyfn_hold[] = { KEYFN_DEFAULT, KEYFN_NONE, KEYFN_TALK_TA
  #if CONFIG_DUAL_WATCH
  					KEYFN_AB, KEYFN_DUAL_WATCH,
  #endif
@@ -70577,7 +70679,7 @@ index c4be1fe..4e5b664 100644
  };
  static const tr_id_t n_keyfn_hold[] = { TRN(VALUE_DEFAULT, "Default"), TRN(KEYFN_VALUE_NOTHING, "Nothing"),
  	TRN(KEYFN_VALUE_TALK_TARGET, "Talk target"), TRN(KEYFN_VALUE_POWER_LEVEL, "Power level"),
-@@ -6471,6 +10315,14 @@ static const tr_id_t n_keyfn_hold[] = { TRN(VALUE_DEFAULT, "Default"), TRN(KEYFN
+@@ -6471,6 +10319,14 @@ static const tr_id_t n_keyfn_hold[] = { TRN(VALUE_DEFAULT, "Default"), TRN(KEYFN
  #if CONFIG_DUAL_WATCH
  					    TRX(KEYFN_VALUE_A_B, "A/B"), TRN(WORD_DUAL_WATCH, "Dual watch"),
  #endif
@@ -70592,7 +70694,7 @@ index c4be1fe..4e5b664 100644
  };
  #endif
  static const int16_t v_updown[] = { 0, 1, 2 };
-@@ -6537,6 +10389,41 @@ static const tr_id_t n_ptype[] = { TRN(VALUE_OFF, "Off"), TRX(VALUE_MOTOROLA, "M
+@@ -6537,6 +10393,41 @@ static const tr_id_t n_ptype[] = { TRN(VALUE_OFF, "Off"), TRX(VALUE_MOTOROLA, "M
  #define LIST(nm, syn_, sid, v, nms) { nm, syn_, ST_LIST, sid, sizeof v / sizeof v[0], { .values = v, .names = nms } }
  #define ACTION(nm, syn_, a) { nm, syn_, ST_ACTION, a, 0, { { 0, 0, 0, NULL } } }
  
@@ -70634,7 +70736,7 @@ index c4be1fe..4e5b664 100644
  static const set_item_t s_sound[] = {
  	NUMBER(TRN(TITLE_VOLUME, "Volume"), "speaker loudness", UI_SET_VOLUME, 0, RADIO_VOLUME_MAX, 1, NULL),
  	TOGGLE(TRN(SET_LABEL_KEY_TONES, "Key tones"), "beep", UI_SET_KEY_TONES),
-@@ -6549,11 +10436,40 @@ static const set_item_t s_sound[] = {
+@@ -6549,11 +10440,40 @@ static const set_item_t s_sound[] = {
  	TOGGLE(TRN(SET_LABEL_SCAN_STOP_TONE, "Scan stop tone"), NULL, UI_SET_SCAN_TONE),
  	TOGGLE(TRN(SET_LABEL_EMERGENCY_TONE, "Emergency tone"), "alarm", UI_SET_EMERGENCY_TONE),
  	TOGGLE(TRN(SET_LABEL_VOICE_PROMPTS, "Voice prompts"), "speech", UI_SET_VOICE_PROMPTS),
@@ -70676,7 +70778,7 @@ index c4be1fe..4e5b664 100644
  static const set_item_t s_display[] = {
  	NUMBER(TRN(SET_LABEL_BRIGHTNESS, "Brightness"), "backlight", UI_SET_BRIGHTNESS, 10, 100, 10, "%"),
  	LIST(TRN(SET_LABEL_BACKLIGHT_DIM_OFF, "Backlight Dim/Off"), "timeout", UI_SET_BACKLIGHT_S, v_backlight,
-@@ -6571,11 +10487,45 @@ static const set_item_t s_display[] = {
+@@ -6571,11 +10491,45 @@ static const set_item_t s_display[] = {
  #if CONFIG_DMR
  	TOGGLE(TRN(SET_LABEL_TG_NAME_FIRST, "Talkgroup name first"), "talk line label TG number Home",
  		UI_SET_LABEL_FIRST),
@@ -70722,7 +70824,7 @@ index c4be1fe..4e5b664 100644
  static const set_item_t s_talk[] = {
  	NUMBER(TRN(SET_LABEL_REPLY_WINDOW, "Reply window"), NULL, UI_SET_REPLY_S, 0, 30, 1, " s"),
  	LIST(TRN(SET_LABEL_TX_TIMEOUT, "TX timeout"), "TOT", UI_SET_TOT_S, v_tot, n_tot),
-@@ -6607,11 +10557,27 @@ static const set_item_t s_talk[] = {
+@@ -6607,11 +10561,27 @@ static const set_item_t s_talk[] = {
  	LIST(TRN(SET_LABEL_SFR_CW_ID, "SFR CW ID"), "single frequency repeater morse callsign identify",
  		UI_SET_SFR_CWID, v_sfrcwid, n_sfrcwid),
  #endif
@@ -70752,7 +70854,7 @@ index c4be1fe..4e5b664 100644
  };
  // The key lock's rules: when it locks by itself and what still works while locked
  static const set_item_t s_lock[] = {
-@@ -6619,6 +10585,16 @@ static const set_item_t s_lock[] = {
+@@ -6619,6 +10589,16 @@ static const set_item_t s_lock[] = {
  	TOGGLE(TRN(SET_LABEL_PTT_WHEN_LOCKED, "PTT when locked"), NULL, UI_SET_PTT_LOCKED),
  	TOGGLE(TRN(SET_LABEL_KNOB_WHEN_LOCKED, "Knob when locked"), "volume knob key lock", UI_SET_KNOB_WHEN_LOCKED),
  };
@@ -70769,7 +70871,7 @@ index c4be1fe..4e5b664 100644
  static const set_item_t s_location[] = {
  	TOGGLE(TRX(WORD_GPS, "GPS"), NULL, UI_SET_GPS),
  	LIST(TRN(SET_LABEL_POSITION_FORMAT, "Position format"), NULL, UI_SET_POS_FORMAT, v_posfmt, n_posfmt),
-@@ -6632,6 +10608,18 @@ static const set_item_t s_location[] = {
+@@ -6632,6 +10612,18 @@ static const set_item_t s_location[] = {
  	ACTION(TRN(SET_LABEL_FIXED_POSITION, "Fixed position"), "latitude longitude coordinates", SA_FIXED_POS),
  	TOGGLE(TRN(SET_LABEL_SEND_IN_DMR_CALLS, "Send in DMR calls"), "GPS info position location talker",
  		UI_SET_POS_DMR_CALLS),
@@ -70788,7 +70890,7 @@ index c4be1fe..4e5b664 100644
  #endif
  };
  static const set_item_t s_connections[] = {
-@@ -6714,14 +10702,29 @@ static const set_item_t s_keys[] = {
+@@ -6714,14 +10706,29 @@ static const set_item_t s_keys[] = {
  #endif
  };
  static const set_item_t s_my_radio[] = {
@@ -70819,7 +70921,7 @@ index c4be1fe..4e5b664 100644
  #if CONFIG_BACKLIGHT_TEST
  	// Beside Diagnostics, so it moves the rows below it down one: the flows that reach them count the presses
  	// (tests/host/uiFlowTest.c ADV_BELOW_DIAG). Not ideal; rows found by name instead of position would end that
-@@ -6735,6 +10738,10 @@ static const set_item_t s_advanced[] = {
+@@ -6735,6 +10742,10 @@ static const set_item_t s_advanced[] = {
  #if CONFIG_RX_EXT
  	TOGGLE(TRN(SET_LABEL_RX_PAST_BANDS, "RX past bands"), "extended out of band receive range", UI_SET_RX_EXT),
  #endif
@@ -70830,7 +70932,7 @@ index c4be1fe..4e5b664 100644
  #if CONFIG_REF_TRIM
  	NUMBER(TRN(SET_ROW_FREQ_TRIM, "Freq trim"), "frequency offset reference oscillator calibration ppm",
  		UI_SET_REF_TRIM, -REF_TRIM_MAX_PPB,
-@@ -6758,10 +10765,16 @@ static const set_group_t groups[] = {
+@@ -6758,10 +10769,16 @@ static const set_group_t groups[] = {
  	GROUP(TRN(SET_ROW_KEYS, "Keys"), s_keys), GROUP(TRN(WORD_KEY_LOCK, "Key lock"), s_lock),
  	GROUP_T(TRN(SET_ROW_MY_RADIO, "My radio"), TRN(SET_TITLE_MY_RADIO, "My Radio"), s_my_radio),
  		GROUP(TRN(SET_ROW_ADVANCED, "Advanced"), s_advanced),
@@ -70848,7 +70950,7 @@ index c4be1fe..4e5b664 100644
  tr_id_t ui_set_group_name(uint8_t g) { return g < GROUPS ? groups[g].name : TR_NONE; }
  
  #if RFOUNDRY_HWOPTS
-@@ -6786,6 +10799,12 @@ static bool set_hidden(const set_item_t *s)
+@@ -6786,6 +10803,12 @@ static bool set_hidden(const set_item_t *s)
  	if (s->type == ST_ACTION && s->id == SA_HARDWARE)
  		return hwopt_visible() == 0;	// none, or every one detected
  #endif
@@ -70861,7 +70963,7 @@ index c4be1fe..4e5b664 100644
  #if CONFIG_KEY_ASSIGN
  	if (s->type != ST_ACTION && s->id >= UI_SET_KEY_FIRST && s->id <= UI_SET_KEY_LAST) {
  		key_labels();
-@@ -6838,6 +10857,10 @@ static const char *set_name(const set_item_t *s, bool english)
+@@ -6838,6 +10861,10 @@ static const char *set_name(const set_item_t *s, bool english)
  #if CONFIG_KEY_ASSIGN
  	if (s->name == TR_NONE)
  		return key_label[s->id - UI_SET_KEY_FIRST];
@@ -70872,7 +70974,7 @@ index c4be1fe..4e5b664 100644
  #endif
  	return english ? tr_en(s->name) : tr(s->name);
  }
-@@ -6857,7 +10880,8 @@ void ui_open_setting(uint8_t g, uint8_t i)
+@@ -6857,7 +10884,8 @@ void ui_open_setting(uint8_t g, uint8_t i)
  	ui_frame()->focus = i;
  }
  
@@ -70882,7 +70984,7 @@ index c4be1fe..4e5b664 100644
  
  static void settings_item(uint16_t i, ui_item_t *it)
  {
-@@ -6891,12 +10915,39 @@ static const set_item_t *set_item_at(uint16_t i)
+@@ -6891,12 +10919,39 @@ static const set_item_t *set_item_at(uint16_t i)
  
  #if CONFIG_KEY_ASSIGN
  // A home key left at Default (P1, P2: board.home_keys) does on Home what its arrow does there: the zone. Say that
@@ -70925,7 +71027,7 @@ index c4be1fe..4e5b664 100644
  		return NULL;
  	uint8_t bit = board.home_keys[k / 2u - board.side_key_count];
  	for (uint8_t i = 0; i < board.keymap_len; i++) {
-@@ -6921,6 +10972,12 @@ static void set_value_text(const set_item_t *s, int32_t v, char *out, size_t len
+@@ -6921,6 +10976,12 @@ static void set_value_text(const set_item_t *s, int32_t v, char *out, size_t len
  		sb_str(&b, v ? TR(VALUE_ON, "On") : TR(VALUE_OFF, "Off"));
  		break;
  	case ST_LIST:
@@ -70938,7 +71040,7 @@ index c4be1fe..4e5b664 100644
  #if CONFIG_KEY_ASSIGN
  		{
  			const char *home = home_key_default(s->id, v);
-@@ -6963,23 +11020,137 @@ static bool vocoder_has(uint32_t opt)
+@@ -6963,23 +11024,137 @@ static bool vocoder_has(uint32_t opt)
  	return board.vocoder != NULL && board.vocoder->options != NULL && (board.vocoder->options() & opt) != 0;
  }
  
@@ -71078,7 +71180,7 @@ index c4be1fe..4e5b664 100644
  	case UI_SET_CALL_END_TONE:
  		return CONFIG_DMR && CONFIG_BEEP ? NULL : CONFIG_BEEP ?
  			TR(WHY_DMR_NOT_IN_BUILD, "DMR: not in this build") :
-@@ -6991,6 +11162,9 @@ static const char *set_why_not(const set_item_t *s)
+@@ -6991,6 +11166,9 @@ static const char *set_why_not(const set_item_t *s)
  	case UI_SET_SCAN_TONE:
  		return !CONFIG_BEEP ? TR(WHY_TONES_NOT_IN_BUILD, "Tones: not in this build") : feats() & UI_FEAT_SCAN ?
  			NULL : TR(WHY_SCAN_NOT_IN_BUILD, "Scan: not in this build");
@@ -71088,7 +71190,7 @@ index c4be1fe..4e5b664 100644
  	case UI_SET_EMERGENCY_TONE:
  		return !CONFIG_BEEP ? TR(WHY_TONES_NOT_IN_BUILD, "Tones: not in this build") :
  			feats() & UI_FEAT_EMERGENCY ? NULL :
-@@ -7003,12 +11177,22 @@ static const char *set_why_not(const set_item_t *s)
+@@ -7003,12 +11181,22 @@ static const char *set_why_not(const set_item_t *s)
  			TR(SET_WHY_NO_VIBRATION_MOTOR, "This radio has no vibration motor");
  	case UI_SET_THEME:
  	case UI_SET_ACCENT:
@@ -71115,7 +71217,7 @@ index c4be1fe..4e5b664 100644
  	case UI_SET_MIC_GAIN:
  		if (!mic_gain_available())
  			return TR(WHY_MIC_GAIN_NOT_IN_BUILD, "Mic gain: not in this build");
-@@ -7031,6 +11215,10 @@ static const char *set_why_not(const set_item_t *s)
+@@ -7031,6 +11219,10 @@ static const char *set_why_not(const set_item_t *s)
  	case UI_SET_PRIVACY_KEY:
  		if (!(feats() & UI_FEAT_PRIVACY))
  			return TR(WHY_PRIVACY_NOT_IN_BUILD, "Privacy: not in this build");
@@ -71126,7 +71228,7 @@ index c4be1fe..4e5b664 100644
  		return s->id == UI_SET_PRIVACY_KEY && ui_svc_setting_get(UI_SET_PRIVACY_TYPE) == 0 ?
  			TR(SET_WHY_PICK_KEY_TYPE_FIRST, "Pick a key type first") : NULL;
  	case UI_SET_GPS:
-@@ -7053,7 +11241,10 @@ static void set_range(const set_item_t *s, int32_t *lo, int32_t *hi)
+@@ -7053,7 +11245,10 @@ static void set_range(const set_item_t *s, int32_t *lo, int32_t *hi)
  		*lo = 0;
  		*hi = 65535;
  	}
@@ -71138,7 +71240,7 @@ index c4be1fe..4e5b664 100644
  }
  
  static void group_item(uint16_t i, ui_item_t *it)
-@@ -7069,6 +11260,16 @@ static void group_item(uint16_t i, ui_item_t *it)
+@@ -7069,6 +11264,16 @@ static void group_item(uint16_t i, ui_item_t *it)
  		str_copy(it->value, sizeof it->value, lang_name(lang_current()));
  	if (s->id == UI_SET_PRIVACY_KEY && s->type == ST_NUMBER && !edit && ui_svc_setting_get(UI_SET_PRIVACY_TYPE) == 0)
  		strcpy(it->value, "-");
@@ -71155,7 +71257,7 @@ index c4be1fe..4e5b664 100644
  	if (s->id == UI_SET_MIC_GAIN && !edit && mic_agc_on())
  		strcpy(it->value, "AGC");
  	if (edit)
-@@ -7136,17 +11337,41 @@ static void group_select(uint16_t i, bool hold)
+@@ -7136,17 +11341,41 @@ static void group_select(uint16_t i, bool hold)
  		break;
  	case ST_ACTION:
  		switch (s->id) {
@@ -71203,7 +71305,7 @@ index c4be1fe..4e5b664 100644
  #if DATA_IDS
  		case SA_DATA_SERVICES: ui_push(SCR_DATA_SERVICES, 0); break;
  #if CONFIG_BACKLIGHT_TEST
-@@ -7161,6 +11386,11 @@ static void group_select(uint16_t i, bool hold)
+@@ -7161,6 +11390,11 @@ static void group_select(uint16_t i, bool hold)
  #endif
  #if CONFIG_POSITION
  		case SA_FIXED_POS: ui_push(SCR_FIXED_POS, 0); break;
@@ -71215,7 +71317,7 @@ index c4be1fe..4e5b664 100644
  #endif
  		default: break;
  		}
-@@ -7472,7 +11702,7 @@ static void picker_enter(void)
+@@ -7472,7 +11706,7 @@ static void picker_enter(void)
  	// Recent talkgroups
  	for (uint8_t i = 0; i < ui_recent_count(); i++) {
  		const ui_recent_t *r = ui_recent_get(i);
@@ -71224,7 +71326,7 @@ index c4be1fe..4e5b664 100644
  			memset(&t, 0, sizeof t);
  			t.id = r->dst;
  			t.group = true;
-@@ -7485,7 +11715,7 @@ static void picker_enter(void)
+@@ -7485,7 +11719,7 @@ static void picker_enter(void)
  #endif
  }
  
@@ -71233,7 +71335,7 @@ index c4be1fe..4e5b664 100644
  #define PICK_CONTACTS	(CONFIG_DMR ? 1u : 0u)
  
  static uint16_t picker_count(void) { return (uint16_t)(n_picks + 1u + PICK_CONTACTS); }
-@@ -7493,7 +11723,7 @@ static uint16_t picker_count(void) { return (uint16_t)(n_picks + 1u + PICK_CONTA
+@@ -7493,7 +11727,7 @@ static uint16_t picker_count(void) { return (uint16_t)(n_picks + 1u + PICK_CONTA
  static void picker_item(uint16_t i, ui_item_t *it)
  {
  	if (i >= n_picks) {
@@ -71242,7 +71344,7 @@ index c4be1fe..4e5b664 100644
  			TR(PICKER_ROW_SELECT_CONTACT, "Select contact..."));
  		return;
  	}
-@@ -7520,8 +11750,9 @@ static void picker_select(uint16_t i, bool hold)
+@@ -7520,8 +11754,9 @@ static void picker_select(uint16_t i, bool hold)
  		return;
  	}
  	if (i == n_picks) {
@@ -71254,7 +71356,7 @@ index c4be1fe..4e5b664 100644
  		return;
  	}
  	ui_talk(&picks[i].t, hold);
-@@ -7538,20 +11769,85 @@ static const char *picker_title(void)
+@@ -7538,20 +11773,85 @@ static const char *picker_title(void)
  	return ui_view()->ch.name;
  }
  
@@ -71341,7 +71443,7 @@ index c4be1fe..4e5b664 100644
  	static const tr_id_t names[] = { TRN(SCAN_ROW_SKIP_FOR_NOW, "Skip channel for now"),
  		TRN(SCAN_ROW_STAY_HERE, "Stay here"), TRN(SCAN_ROW_ALWAYS_SKIP, "Always skip") };
  	str_copy(it->label, sizeof it->label, tr(names[i]));
-@@ -7560,12 +11856,69 @@ static void scan_item(uint16_t i, ui_item_t *it)
+@@ -7560,12 +11860,69 @@ static void scan_item(uint16_t i, ui_item_t *it)
  		it->flags |= UI_ITEM_DIM;
  }
  
@@ -71413,7 +71515,7 @@ index c4be1fe..4e5b664 100644
  			TR(SCAN_TOAST_NOTHING_TO_SKIP, "Nothing to skip yet"));
  	} else if (i == 1) {
  		ui_svc_scan(false);
-@@ -7579,8 +11932,7 @@ static void scan_select(uint16_t i, bool hold)
+@@ -7579,8 +11936,7 @@ static void scan_select(uint16_t i, bool hold)
  
  static const ui_scr_def_t scan_screen = {
  	.name = "scan", .flags = SF_LIST | SF_NUMBERED | SF_FIELD, .prefix = TRN(WORD_SCAN, "Scan"),
@@ -71423,7 +71525,7 @@ index c4be1fe..4e5b664 100644
  };
  
  // ======================= Screens with their own drawing =======================
-@@ -7591,9 +11943,11 @@ static const ui_scr_def_t home_screen = {
+@@ -7591,9 +11947,11 @@ static const ui_scr_def_t home_screen = {
  static const ui_scr_def_t quick_screen = {
  	.name = "quick", .flags = SF_FIELD, .key = ui_quick_key, .draw = ui_quick_draw, .enter = ui_quick_enter,
  };
@@ -71435,7 +71537,7 @@ index c4be1fe..4e5b664 100644
  static const ui_scr_def_t volume_screen = {
  	.name = "volume", .flags = SF_FIELD, .key = ui_volume_key, .draw = ui_volume_draw,
  };
-@@ -7682,23 +12036,173 @@ static const ui_scr_def_t cpf_screen = {
+@@ -7682,23 +12040,173 @@ static const ui_scr_def_t cpf_screen = {
  	.count = cpf_count, .item = cpf_item, .select = cpf_select, .body = cpf_body,
  };
  
@@ -71613,7 +71715,7 @@ index c4be1fe..4e5b664 100644
  	[SCR_CP_FOREIGN] = &cpf_screen,
  #if DATA_IDS
  	[SCR_DATA_SERVICES] = &ds_screen,
-@@ -7733,6 +12237,27 @@ const ui_scr_def_t *const ui_scr[SCR_COUNT] = {
+@@ -7733,6 +12241,27 @@ const ui_scr_def_t *const ui_scr[SCR_COUNT] = {
  #endif
  #if CONFIG_GPS_SKY
  	[SCR_GPS] = &ui_gps_screen,
