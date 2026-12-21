@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Capsule+ (W5ADH)
+# Makes the Bubble look's small-screen Saira faces (src/core/ui/fonts/saira_small.inc) for the MD-380 and MD-UV380,
+# from Saira Semi Condensed Bold (OFL-1.1) in the Google Fonts repository. Run by hand; commits the file when it changed
+name: Saira small faces
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  make:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Make the faces
+        run: |
+          set -eu
+          python3 -c "import PIL" 2>/dev/null || pip install --user pillow
+          ok=0
+          for u in \
+            https://raw.githubusercontent.com/google/fonts/main/ofl/sairasemicondensed/SairaSemiCondensed-Bold.ttf \
+            https://github.com/google/fonts/raw/main/ofl/sairasemicondensed/SairaSemiCondensed-Bold.ttf; do
+            if curl -fsSL --max-time 120 -o /tmp/saira.ttf "$u"; then ok=1; break; fi
+          done
+          [ "$ok" = 1 ]
+          python3 tools/sairaconv.py /tmp/saira.ttf small > src/core/ui/fonts/saira_small.inc
+          tail -8 src/core/ui/fonts/saira_small.inc
+      - name: Commit when it changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
+          git add src/core/ui/fonts/saira_small.inc
+          git diff --cached --quiet || { git commit -m "Saira small faces for the MD-380 and MD-UV380" && git push; }

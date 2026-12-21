@@ -19,7 +19,7 @@ static int hsm_lvl(int dbm)
 
 #if CONFIG_DUAL_WATCH
 // One dual watch side: its tag and name, the talkgroup (or the caller, large, while it receives) and a line below it
-static void hsm_pane(const radio_view_t *v, const ui_state_t *s, int i, int y, int ph)
+static __attribute__((noinline)) void hsm_pane(const radio_view_t *v, const ui_state_t *s, int i, int y, int ph)
 {
 	const ui_dual_pane_t *p = &s->dual.pane[i];
 	int w = gfx_width(), x0 = HUD_PAD, bw = w - 2 * HUD_PAD;
@@ -78,7 +78,7 @@ static void hsm_pane(const radio_view_t *v, const ui_state_t *s, int i, int y, i
 	hsm_segs(ix + iw - mw + 2, y + 20, rx ? hsm_lvl(p->rssi_dbm) : tx ? 8 : 0, tx ? hc.tx : hc.rx);
 }
 
-static void hsm_dual(const radio_view_t *v, const ui_state_t *s)
+static __attribute__((noinline)) void hsm_dual(const radio_view_t *v, const ui_state_t *s)
 {
 	int top = HUD_BODY_Y, bot = HUD_BAR_Y - 1;
 	int ph = (bot - top) / 2;
@@ -92,7 +92,7 @@ static void hsm_dual(const radio_view_t *v, const ui_state_t *s)
 
 // Single watch: the channel and its talkgroup (or the caller, with the place) in one panel, the frequency at its foot,
 // and the last call heard (or the call's time) below
-static void hsm_single(const radio_view_t *v, const ui_state_t *s)
+static __attribute__((noinline)) void hsm_single(const radio_view_t *v, const ui_state_t *s)
 {
 	int w = gfx_width();
 	static char buf[64], up[64], opt[20], fl[24], l1[48], big[48], sub[48];
@@ -242,7 +242,7 @@ static void hsm_single(const radio_view_t *v, const ui_state_t *s)
 }
 
 // The Incoming RX window over the body: the call sign, name and ID with a small meter, the place, the talkgroup
-static void hsm_popup(const ui_state_t *s)
+static __attribute__((noinline)) void hsm_popup(const ui_state_t *s)
 {
 	int w = gfx_width();
 	int x0 = HUD_PAD, bw = w - 2 * HUD_PAD, y0 = HUD_BODY_Y, h = HUD_BAR_Y - 2 - y0;
@@ -285,7 +285,7 @@ static void hsm_popup(const ui_state_t *s)
 }
 
 // The Command Center: A and B, the position and the next pass, the four shortcuts
-static void hsm_cmd(const radio_view_t *v, const ui_state_t *s)
+static __attribute__((noinline)) void hsm_cmd(const radio_view_t *v, const ui_state_t *s)
 {
 	int w = gfx_width(), x0 = HUD_PAD, bw = w - 2 * HUD_PAD, half = bw / 2;
 	gfx_clear(hc.bg);
@@ -336,7 +336,7 @@ static void hsm_cmd(const radio_view_t *v, const ui_state_t *s)
 }
 
 // Home on the small screen: the Command Center, dual watch or single watch, with the Incoming RX window over it
-static bool hsm_home(const radio_view_t *v, const ui_state_t *s)
+static __attribute__((noinline)) bool hsm_home(const radio_view_t *v, const ui_state_t *s)
 {
 	bool pop = hp.shown && hud_pop_context(s);
 	if (hp.cmd)
@@ -354,7 +354,7 @@ static bool hsm_home(const radio_view_t *v, const ui_state_t *s)
 }
 
 // A menu: a title band and rows of 21 px, the focus filled amber
-static bool hsm_list(const radio_view_t *v, const ui_state_t *s, const ui_list_t *l)
+static __attribute__((noinline)) bool hsm_list(const radio_view_t *v, const ui_state_t *s, const ui_list_t *l)
 {
 	int w = gfx_width();
 	int top = HUD_BODY_Y, bot = HUD_BAR_Y - 1;
@@ -384,7 +384,7 @@ static bool hsm_list(const radio_view_t *v, const ui_state_t *s, const ui_list_t
 		hud_text(9, w / 2, top + 12, l->empty, hc.dim, HC, w - 8);
 	for (int r = 0; r < rows && first + r < l->count; r++) {
 		uint16_t i = (uint16_t)(first + r);
-		ui_item_t it;
+		static ui_item_t it;	// not on the stack: the UI task's is tight (stack_check)
 		it.label[0] = it.value[0] = 0;
 		it.num = 0;
 		it.flags = 0;
@@ -424,7 +424,7 @@ static bool hsm_list(const radio_view_t *v, const ui_state_t *s, const ui_list_t
 }
 
 // Quick: the nine tiles, three by three
-static bool hsm_quick(const radio_view_t *v, const ui_state_t *s)
+static __attribute__((noinline)) bool hsm_quick(const radio_view_t *v, const ui_state_t *s)
 {
 	int w = gfx_width(), x0 = HUD_PAD, bw = w - 2 * HUD_PAD;
 	int y = HUD_BODY_Y, bot = HUD_BAR_Y - 1;
@@ -432,8 +432,7 @@ static bool hsm_quick(const radio_view_t *v, const ui_state_t *s)
 	hud_strip(v, s);
 	int cw = (bw + 2) / 3, ch = (bot - y) / 3;
 	for (int i = 0; i < UI_QUICK_TILES; i++) {
-		char label[64], value[24];
-		static char up[64], shown[32];
+		static char label[64], value[24], up[64], shown[32];
 		bool ok = ui_quick_tile(i, v, s, label, sizeof label, value, sizeof value);
 		bool focus = i == s->quick_focus, edit = focus && s->quick_edit;
 		int x = x0 + (i % 3) * cw, yy = y + (i / 3) * ch, ww = i % 3 == 2 ? bw - 2 * cw : cw - 2;
@@ -458,7 +457,7 @@ static bool hsm_quick(const radio_view_t *v, const ui_state_t *s)
 }
 
 // The start-up and programming screen: the Capsule mark in its ring at the left, the wordmark and build at the right
-static bool hsm_splash(const char *board_name, const char *line1, const char *line2)
+static __attribute__((noinline)) bool hsm_splash(const char *board_name, const char *line1, const char *line2)
 {
 	int w = gfx_width(), h = gfx_height();
 	gfx_clear(hc.bg);
@@ -509,7 +508,7 @@ static bool hsm_splash(const char *board_name, const char *line1, const char *li
 
 // The band scope: the span in the title band, the trace over a grid with the peak marked, a short waterfall, the
 // edge and centre frequencies, and the peak's frequency and level below
-static void hsm_scope(const radio_view_t *v, const ui_state_t *s, const radio_scope_view_t *sc)
+static __attribute__((noinline)) void hsm_scope(const radio_view_t *v, const ui_state_t *s, const radio_scope_view_t *sc)
 {
 	int w = gfx_width(), x0 = HUD_PAD, bw = w - 2 * HUD_PAD;
 	static char t1[24], t2[24];

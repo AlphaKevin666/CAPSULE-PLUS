@@ -1264,7 +1264,7 @@ static color_t hud_fall_col(int8_t d)
 	return d < -114 ? 0 : d < -102 ? hc.wall : d < -88 ? hc.dim : d < -72 ? hc.prim : hc.amber;
 }
 
-static void hsm_scope(const radio_view_t *v, const ui_state_t *s, const radio_scope_view_t *sc);
+static void __attribute__((noinline)) hsm_scope(const radio_view_t *v, const ui_state_t *s, const radio_scope_view_t *sc);
 
 static void hud_scope_draw(void)
 {
@@ -2763,9 +2763,9 @@ static void hud_popup(const ui_state_t *s)
 	hud_keys(s, hp.held ? "FREE" : "HOLD", "CLOSE");
 }
 
-static bool hsm_home(const radio_view_t *v, const ui_state_t *s);
-static bool hsm_list(const radio_view_t *v, const ui_state_t *s, const ui_list_t *l);
-static bool hsm_quick(const radio_view_t *v, const ui_state_t *s);
+static bool __attribute__((noinline)) hsm_home(const radio_view_t *v, const ui_state_t *s);
+static bool __attribute__((noinline)) hsm_list(const radio_view_t *v, const ui_state_t *s, const ui_list_t *l);
+static bool __attribute__((noinline)) hsm_quick(const radio_view_t *v, const ui_state_t *s);
 
 static bool hud_home(const radio_view_t *v, const ui_state_t *s)
 {
@@ -3122,7 +3122,7 @@ static void hud_capsule_icon_small(int cx, int cy)
 		gfx_fill(cx - r + 4, by + 18 + 3 * k, 2 * r + 1 - 8, 1, hc.prim);
 }
 
-static bool hsm_splash(const char *board_name, const char *line1, const char *line2);
+static bool __attribute__((noinline)) hsm_splash(const char *board_name, const char *line1, const char *line2);
 
 static bool hud_splash_draw(const char *board_name, const char *line1, const char *line2)
 {
