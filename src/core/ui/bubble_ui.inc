@@ -871,7 +871,7 @@ static __attribute__((noinline)) bool cu_home_dual(const radio_view_t *v, const 
 	else if (false)	// Capsule+: no band scope return
 		cu_bar(s, CU_ES("MENU", "MEN\xDA"), CU_ES("TO SCOPE", "ANALIZADOR"), CU_ES("BACK", "ATR\xC1S"));
 	else
-		cu_bar(s, CU_ES("MENU", "MEN\xDA"), CU_ES("*QUICK", "*R\xC1PIDO"), "A/B");
+		cu_bar(s, CU_ES("MENU", "MEN\xDA"), "", "A/B");
 	ui_draw_banner(s);
 	return true;
 }
@@ -1356,7 +1356,7 @@ static __attribute__((noinline)) bool cu_home(const radio_view_t *v, const ui_st
 	else if (false)	// Capsule+: no band scope return
 		cu_bar(s, CU_ES("MENU", "MEN\xDA"), CU_ES("TO SCOPE", "ANALIZADOR"), CU_ES("BACK", "ATR\xC1S"));
 	else
-		cu_bar(s, CU_ES("MENU", "MEN\xDA"), CU_ES("*QUICK", "*R\xC1PIDO"), "");	// Capsule+: Back is A/B in dual watch only
+		cu_bar(s, CU_ES("MENU", "MEN\xDA"), "", "");	// Capsule+: Back is A/B in dual watch only
 	ui_draw_banner(s);
 	return true;
 }
