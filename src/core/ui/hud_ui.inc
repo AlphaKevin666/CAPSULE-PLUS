@@ -489,6 +489,7 @@ static int hu_level(int16_t dbm)
 	return n < 1 ? 1 : n > 20 ? 20 : n;
 }
 
+#include "hal_time.h"	// hal_millis: the satellite screens' rereads
 static bool hud_ring_on;	// Settings > Display > Transmit timer ring (set by hud_strip, which every screen draws first)
 
 // The signal meter with its reading in the middle: the S unit and dBm, TX and the power level, or "--". With the
