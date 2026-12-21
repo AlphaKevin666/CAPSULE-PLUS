@@ -1490,10 +1490,10 @@ index 933b26d..4349037 100644
  #endif
  
 diff --git a/boards/dm32/board.mk b/boards/dm32/board.mk
-index 995f8c8..6fa0b11 100644
+index 995f8c8..f951c1e 100644
 --- a/boards/dm32/board.mk
 +++ b/boards/dm32/board.mk
-@@ -13,3 +13,8 @@ BOARD_DIRS := boards/dm32 drivers/rf/rfbus drivers/rf/fd6818 drivers/rf/subaudio
+@@ -13,3 +13,7 @@ BOARD_DIRS := boards/dm32 drivers/rf/rfbus drivers/rf/fd6818 drivers/rf/subaudio
  # The 240x320 panel at full resolution in 16 colors (display_dm32.c): the frame buffer is 37.5 KB (2.5 KB under the
  # 40 KB default) and has 320 rows
  MCU_DEFS   += -DGFX_INDEXED=1 -DGFX_FB_BYTES=38400u -DGFX_MAX_ROWS=320u
@@ -1501,7 +1501,6 @@ index 995f8c8..6fa0b11 100644
 +# Call history, WIRES-X and UI zone scratch share the SRAM above the codec tables with voice replay.
 +MCU_DEFS += -DUI_RECENT_SECTION='".ui_recent"' -DYSF_WX_SECTION='".ysf_wiresx"' -DUI_ZONE_WORK_SECTION='".ui_zone_work"'
 +
-+CONFIG_SPLASH_IMAGE ?= y
 diff --git a/boards/dm32/board.toml b/boards/dm32/board.toml
 index 053b8ca..61c37d6 100644
 --- a/boards/dm32/board.toml
@@ -1520,87 +1519,26 @@ index 053b8ca..61c37d6 100644
  # The codec slot and windows come from boards/dm32/memory.ld (__codec_*); profile is the id rfoundry gives a merged codec
  [codec]
 diff --git a/boards/dm32/config.mk b/boards/dm32/config.mk
-index bbf3ceb..016d9df 100644
+index bbf3ceb..cc1f41f 100644
 --- a/boards/dm32/config.mk
 +++ b/boards/dm32/config.mk
-@@ -1,17 +1,21 @@
- # SPDX-License-Identifier: MIT
- # Copyright (c) 2026 The RadioFoundry Authors
- # Copyright (c) 2026 Capsule+ (W5ADH) (changes)
-+# Copyright (c) 2026 lyra XE1POC (changes)
-+CONFIG_DIAG ?= n
- # DM-32UV feature defaults (config/features.mk lists them all). 880 KB of code space before the codec slot, so RAM is
- # the limit: 211,456 B below the codec's RAM window (boards/dm32/memory.ld, docs/spec/hardware-dm32.md 17.1), the
--# RTOS heap's 33 KB among them (freertos_board.h). Every feature the radio has hardware and glue for is on, and the
--# image (P25, P25 trunking and NXDN among them) keeps about 2.4 KB of it free: a feature that needs more RAM cuts some first, or shrinks the heap if
--# tasks.heap_min_free shows room (tests/hil/test_task_stacks.py). The codec's encoder and decoder share one state block
--# (platform/hrc7000/vocoder.c), which P25 borrows while it runs
--# The host link runs on the programming cable's UART0; USB, PPP and TCP_CONNS follow the platform
--# (platform/hrc7000/config.mk)
-+# The RTOS heap is included in that region (freertos_board.h). The codec's encoder and decoder share a state block
-+# (platform/hrc7000/vocoder.c), which P25 borrows while it runs.
-+# The programming cable's UART0 carries the host link and PPP (platform/hrc7000/config.mk).
- # The 240x320 panel at full resolution in 16 colors (display_dm32.c, board.mk). The 16x32 font is the large class's
- # channel name; text is anti-aliased, and lists and labels are one size up (9x18)
-+CONFIG_DSTAR ?= y
- CONFIG_FONT_XL ?= y
-+CONFIG_UI_KAWAII ?= n	# Capsule+: no Kawaii looks (the HUD and Bubble instead)
-+CONFIG_DMR_REPLAY ?= $(CONFIG_DMR)
-+# The default image omits the single-frequency repeater to save main RAM.
-+CONFIG_SFR ?= n
- CONFIG_FONT_AA ?= y
- # FONT_BIG needs FONT_AA: off with it
- CONFIG_FONT_BIG ?= $(CONFIG_FONT_AA)
-@@ -21,15 +25,36 @@ CONFIG_DISPLAY_INSET_LEFT ?= 10
- CONFIG_DISPLAY_INSET_RIGHT ?= 10
- CONFIG_DISPLAY_INSET_TOP ?= 5
- CONFIG_DISPLAY_INSET_BOTTOM ?= 5
--# VOX reads the microphone level through hal_power_t.mic_level, which this board doesn't have yet
--CONFIG_VOX ?= n
--# The platform's three TCP connections; a fourth costs about 1.4 KB of main RAM. ci's maximal configuration has
--# every switch but USB and USB_NETWORK (platform/hrc7000/config.mk), and NAND_STORAGE (below), and keeps about
--# 2 KB free
-+# The FD6818 has a configurable receive tone detector.
-+CONFIG_TONE_SCAN ?= $(CONFIG_SUBTONE)
-+# VOX meters the microphone through the HR_C7000 PCM stream.
-+CONFIG_VOX ?= $(if $(filter y,$(CONFIG_FM)),$(CONFIG_DMR),n)
-+# The speaker amplifier has an analog knob; decoded digital voice can be quieter before the amplifier.
-+CONFIG_DIGITAL_RX_TRIM ?= $(CONFIG_DMR)
-+# Include the full receive table in VFO scans by default; an explicit Tools > RX past bands choice is preserved.
-+CONFIG_RX_EXT_ON ?= y
-+CONFIG_RSSI_GRAPH ?= y
-+# Frequency Scan and Morse are ordinary tools; explicit build switches can omit either.
-+CONFIG_MONITOR_SCAN ?= $(if $(and $(filter y,$(CONFIG_FM)),$(filter y,$(CONFIG_VFO))),y,n)
-+CONFIG_CW ?= $(if $(and $(filter y,$(CONFIG_FM)),$(filter y,$(CONFIG_VFO)),$(filter y,$(CONFIG_BEEP))),y,n)
-+# Conventional P25 DES-OFB is available when both of its dependencies are enabled.
-+CONFIG_P25_DES ?= $(if $(and $(filter y,$(CONFIG_P25)),$(filter y,$(CONFIG_AIR_AES))),y,n)
-+CONFIG_NXDN_SCRAMBLER ?= $(CONFIG_NXDN)
-+# Keep two simultaneous TCP connections and omit optional IP services in the default DM-32UV image.
-+TCP_CONNS ?= 2
-+CONFIG_STARTUP_PIN ?= y
-+# Omit the two-radio split repeater and over-the-air zone exchange from DM32 images.
-+CONFIG_HOTSPOT_SPLIT ?= n
-+CONFIG_ZONE_SHARE ?= n
-+CONFIG_NET_HTTP ?= n
-+CONFIG_NET_WEBCTL ?= n
-+CONFIG_NET_RIGCTL ?= n
-+CONFIG_NET_USRP ?= n
-+CONFIG_SNMP ?= n
-+CONFIG_NET_APRSIS ?= n
- BOARD_UNSUPPORTED += NAND_STORAGE	# the data flash is SPI NOR, GD25Q128 class (docs/spec/hardware-dm32.md 10)
- # What the hardware can do but this radio's driver or glue doesn't yet (docs/build-config.md, "Unsupported, not
- # written, unconfirmed"): off by default, and off in ci's maximal configuration too
--BOARD_NOT_WRITTEN += VOX	# no hal_power_t.mic_level hook yet
- BOARD_NOT_WRITTEN += AUDIO_PROBE	# no board.audio_tap yet
- 
- # Capsule+: the main image is English only, to save main RAM; Spanish has its own image (make VARIANT=es)
-@@ -49,3 +74,6 @@ TCP_CONNS ?= 2
+@@ -49,3 +49,16 @@ TCP_CONNS ?= 2
  # Capsule+: satellite tracking (orbit data loaded over the cable, core/satellite)
  CONFIG_SATELLITE_TLE ?= y
  CONFIG_UI_BUBBLE ?= y
-+# Capsule+: from Capsule, System Fusion and D-STAR (above) and M17 with its Codec 2 voice, and MDC1200
++# Capsule+: from Capsule, System Fusion, D-STAR and M17 (Codec 2 voice). Capsule's other extras stay off for room
++CONFIG_YSF ?= y
++CONFIG_DSTAR ?= y
 +CONFIG_M17 ?= y
-+CONFIG_MDC1200 ?= y
++CONFIG_DSTAR_TX_EQ ?= n
++CONFIG_M17_HIFI_DEC ?= n
++CONFIG_HOTSPOT_M17 ?= n
++CONFIG_AIR_AES ?= n
++CONFIG_DMR_CRC_DIAG ?= n
++CONFIG_SIG_TONES ?= n
++CONFIG_TALKAROUND ?= n
++CONFIG_GPS_UTM ?= n
++CONFIG_UI_KAWAII ?= n
 diff --git a/boards/dm32/diag_dm32.c b/boards/dm32/diag_dm32.c
 index 45b8105..d2c7f74 100644
 --- a/boards/dm32/diag_dm32.c
@@ -2456,7 +2394,7 @@ index 66c4565..18796a3 100644
  	.ref_trim = ref_trim,
  #endif
 diff --git a/boards/md380/config.mk b/boards/md380/config.mk
-index 6b3ee3e..f9a1b26 100644
+index 6b3ee3e..7df9ffd 100644
 --- a/boards/md380/config.mk
 +++ b/boards/md380/config.mk
 @@ -22,6 +22,14 @@ CONFIG_NET_APRSIS ?= n
@@ -2474,8 +2412,18 @@ index 6b3ee3e..f9a1b26 100644
  # The FM TX tones (roger beep, 1750 Hz burst), DTMF and APRS AFSK need a TX tone path through the HR_C5000 or the PC7 PWM:
  # not written
  CONFIG_FM_TX_TONES ?= n
+@@ -79,3 +87,9 @@ BOARD_UNSUPPORTED += LANG_DEFAULT_ZH	# needs LANG_ZH
+ BOARD_NOT_WRITTEN += P25	# receive isn't written (hardware-md380.md 4.11)
+ BOARD_NOT_WRITTEN += P25_TRUNK	# needs P25
+ BOARD_NOT_WRITTEN += NXDN	# receive isn't written (hardware-md380.md 4.11)
++# Capsule+: Capsule's other extras stay off, as before
++CONFIG_AIR_AES ?= n
++CONFIG_DMR_CRC_DIAG ?= n
++CONFIG_SIG_TONES ?= n
++CONFIG_TALKAROUND ?= n
++CONFIG_GPS_UTM ?= n
 diff --git a/boards/mduv380/config.mk b/boards/mduv380/config.mk
-index 5e4278a..99fe389 100644
+index 5e4278a..4c748c4 100644
 --- a/boards/mduv380/config.mk
 +++ b/boards/mduv380/config.mk
 @@ -23,6 +23,14 @@ CONFIG_NET_APRSIS ?= n
@@ -2493,6 +2441,16 @@ index 5e4278a..99fe389 100644
  # APRS receive takes the HR_C6000's FM receive audio from the I2S stream (docs/spec/aprs.md 5.3). The iGate (RF to
  # APRS-IS through tools/aprs_gate.py, 1.9 KB) is off by default
  CONFIG_APRS_IGATE ?= n
+@@ -46,3 +54,9 @@ BOARD_UNSUPPORTED += FAULT_TRACE	# needs a host UART: the host port is USB, and
+ # there is no room for a 16 px line, and the CJK face must not be built in (docs/build-config.md)
+ BOARD_UNSUPPORTED += LANG_ZH	# a Chinese line needs 16 px; this layout draws its words in a smaller font
+ BOARD_UNSUPPORTED += LANG_DEFAULT_ZH	# needs LANG_ZH
++# Capsule+: Capsule's other extras stay off, as before
++CONFIG_AIR_AES ?= n
++CONFIG_DMR_CRC_DIAG ?= n
++CONFIG_SIG_TONES ?= n
++CONFIG_TALKAROUND ?= n
++CONFIG_GPS_UTM ?= n
 diff --git a/config/features.mk b/config/features.mk
 index 9e5b777..f75ca07 100644
 --- a/config/features.mk
