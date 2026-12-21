@@ -117,6 +117,10 @@ static __attribute__((noinline)) void hsm_single(const radio_view_t *v, const ui
 		}
 	}
 #endif
+	if (v->ch.mode == RADIO_MODE_YSF || v->ch.mode == RADIO_MODE_DSTAR || v->ch.mode == RADIO_MODE_M17) {
+		char l2[16];
+		live = hud_air_lines(v, l1, sizeof l1, l2, sizeof l2, call, sizeof call, name, sizeof name);
+	}
 	if (analog) {
 		sb_init(&b, l1, sizeof l1);
 		if (v->ch.tx_tone.type != TONE_NONE) {

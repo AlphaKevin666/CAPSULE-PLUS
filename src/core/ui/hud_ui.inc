@@ -758,6 +758,61 @@ static void hud_age(char *out, size_t cap, uint32_t ms)
 // The database's whole text for a caller ("CALL NAME CITY STATE COUNTRY"): the radio view's name is cut short, which
 // loses the place. Looked up once a caller (a flash read)
 extern bool dmr_iddb_lookup(uint32_t id, char *out, size_t len) __attribute__((weak));
+// Capsule+: System Fusion, D-STAR and M17 (from Capsule). The talk target (l1), the mode's own detail (l2) and the
+// call sign heard, with D-STAR's slow-data message in note. True while a call is being received
+static void hud_trim_copy(char *dst, size_t cap, const char *src)	// a D-STAR call sign is padded with spaces
+{
+	str_copy(dst, cap, src);
+	for (size_t n = strlen(dst); n > 0 && dst[n - 1] == ' '; n--)
+		dst[n - 1] = 0;
+}
+
+static __attribute__((unused)) bool hud_air_lines(const radio_view_t *v, char *l1, size_t n1, char *l2, size_t n2,
+						 char *call, size_t cn, char *note, size_t nn)
+{
+	sbuf_t b;
+	bool live = false;
+	(void)b, (void)l1, (void)n1, (void)l2, (void)n2, (void)call, (void)cn, (void)note, (void)nn;
+	switch (v->ch.mode) {
+#if CONFIG_YSF
+	case RADIO_MODE_YSF:
+		live = (v->ysf.flags & RADIO_YSF_RX) && v->ysf.src[0];
+		hud_trim_copy(l1, n1, live && v->ysf.dest[0] ? v->ysf.dest : v->ysf.talk);
+		sb_init(&b, l2, n2);
+		sb_str(&b, "DG-ID ");
+		sb_u32(&b, live ? v->ysf.dgid : v->ysf.tx_dgid, 2);
+		if (live)
+			hud_trim_copy(call, cn, v->ysf.src);
+		break;
+#endif
+#if CONFIG_DSTAR
+	case RADIO_MODE_DSTAR:
+		live = v->dstar.rx && v->dstar.source[0];
+		hud_trim_copy(l1, n1, v->dstar.destination[0] ? v->dstar.destination : "CQCQCQ");
+		str_copy(l2, n2, "DV");
+		if (live) {
+			hud_trim_copy(call, cn, v->dstar.source);
+			hud_trim_copy(note, nn, v->dstar.message);
+		}
+		break;
+#endif
+#if CONFIG_M17
+	case RADIO_MODE_M17:
+		live = (v->m17.flags & RADIO_M17_RX) && v->m17.src[0];
+		hud_trim_copy(l1, n1, live && v->m17.dst[0] ? v->m17.dst : v->m17.talk);
+		sb_init(&b, l2, n2);
+		sb_str(&b, "CAN ");
+		sb_u32(&b, live ? v->m17.can : v->m17.tx_can, 1);
+		if (live)
+			hud_trim_copy(call, cn, v->m17.src);
+		break;
+#endif
+	default:
+		break;
+	}
+	return live;
+}
+
 static const char *hud_caller_text(uint32_t src, const char *fallback)
 {
 	static uint32_t last;
@@ -854,6 +909,8 @@ static void hud_home_single(const radio_view_t *v, const ui_state_t *s)
 					 sizeof call, name, sizeof name, loc, sizeof loc);
 	}
 #endif
+	if (v->ch.mode == RADIO_MODE_YSF || v->ch.mode == RADIO_MODE_DSTAR || v->ch.mode == RADIO_MODE_M17)
+		live = hud_air_lines(v, l1, sizeof l1, l2, sizeof l2, call, sizeof call, name, sizeof name);
 	if (analog) {
 		sb_init(&b, l1, sizeof l1);
 		sb_str(&b, v->ch.bw == RADIO_BW_25K ? "25K" : "12.5K");
