@@ -1661,15 +1661,17 @@ index d5db264..59c49ff 100644
  } dm32_radio_diag_t;
  void dm32_radio_diag(dm32_radio_diag_t *d);
 diff --git a/boards/dm32/freertos_board.h b/boards/dm32/freertos_board.h
-index 1e1af46..1805681 100644
+index 1e1af46..a84bf28 100644
 --- a/boards/dm32/freertos_board.h
 +++ b/boards/dm32/freertos_board.h
-@@ -11,6 +11,22 @@
+@@ -11,6 +11,24 @@
  // tests/hil/test_task_stacks.py asks for, and gives the rest to main RAM (the air MTU's 64-burst lists took the last
  // 1 KB from 34, the talk permit before keying 0.5 KB from 33). The debug link's tasks view reports the least free since
  // start (tasks.heap_min_free)
 +#if CONFIG_P25 && CONFIG_NXDN && CONFIG_YSF
  #define configTOTAL_HEAP_SIZE	(32 * 1024 + 512)
++// Capsule+: the HUD and Bubble screens' frames with Capsule's modes (make stack-check: 20 bytes short at 504)
++#define UI_TASK_STACK_WORDS	528
 +#else
 +// Smaller digital-mode sets can use larger task frames after LTO.
 +// Add space for those stacks while keeping the same heap headroom.
@@ -2393,6 +2395,16 @@ index 66c4565..18796a3 100644
  #if CONFIG_REF_TRIM
  	.ref_trim = ref_trim,
  #endif
+diff --git a/boards/md380/board.mk b/boards/md380/board.mk
+index 9c4d385..8c0691f 100644
+--- a/boards/md380/board.mk
++++ b/boards/md380/board.mk
+@@ -18,3 +18,5 @@ BOARD_DIRS := boards/md380 platform/stm32f4/hrc platform/stm32f4/spi_flash platf
+ # The 160x128 panel in 16 colors (display_md380.c): the 4 bpp frame buffer is 10240 B and 128 rows, not the 40 KB / 160 row
+ # RGB565 default. A screen has at most 16 colors (core/ui/gfx.h); with CONFIG_FONT_AA the edge grays compete for them
+ MCU_DEFS   += -DGFX_INDEXED=1 -DGFX_FB_BYTES=10240u -DGFX_MAX_ROWS=128u
++# Capsule+: the TCP connections in main RAM; the CCM holds the task stacks and the radio core
++MCU_DEFS   += '-DTCP_CONNS_SECTION='
 diff --git a/boards/md380/config.mk b/boards/md380/config.mk
 index 6b3ee3e..7df9ffd 100644
 --- a/boards/md380/config.mk
@@ -2422,6 +2434,34 @@ index 6b3ee3e..7df9ffd 100644
 +CONFIG_SIG_TONES ?= n
 +CONFIG_TALKAROUND ?= n
 +CONFIG_GPS_UTM ?= n
+diff --git a/boards/md380/freertos_board.h b/boards/md380/freertos_board.h
+new file mode 100644
+index 0000000..ac70a9f
+--- /dev/null
++++ b/boards/md380/freertos_board.h
+@@ -0,0 +1,12 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Copyright (c) 2026 Capsule+ (W5ADH)
++// FreeRTOS settings this radio changes from platform/stm32f4/FreeRTOSConfig.h (read before its defaults).
++// Capsule+: the HUD and Bubble screens and Capsule's radio code run deeper than the defaults (make stack-check: the UI
++// 80 bytes short, start-up 144, the radio task 16), so those stacks grow, and the heap they come from with them
++#ifndef FREERTOS_BOARD_H
++#define FREERTOS_BOARD_H
++#define UI_TASK_STACK_WORDS	528
++#define START_TASK_STACK	688
++#define RADIO_TASK_STACK	784
++#define configTOTAL_HEAP_SIZE	(28 * 1024 + 512)
++#endif
+diff --git a/boards/mduv380/board.mk b/boards/mduv380/board.mk
+index 4daeec5..5d36210 100644
+--- a/boards/mduv380/board.mk
++++ b/boards/mduv380/board.mk
+@@ -24,3 +24,5 @@ BOARD_HAL_MODULES := hal_i2c
+ MCU_DEFS   += -DGFX_INDEXED=1 -DGFX_FB_BYTES=10240u -DGFX_MAX_ROWS=128u -DUVF_LCD_HIDDEN_ROWS=0
+ # The TYT images start the HSE as a crystal (hardware-mduv380.md 2); the bypass mode stays the fallback
+ MCU_DEFS   += -DUVF_HSE_XTAL_FIRST=1
++# Capsule+: the TCP connections in main RAM; the CCM holds the task stacks and the radio core
++MCU_DEFS   += '-DTCP_CONNS_SECTION='
 diff --git a/boards/mduv380/config.mk b/boards/mduv380/config.mk
 index 5e4278a..4c748c4 100644
 --- a/boards/mduv380/config.mk
@@ -2451,6 +2491,24 @@ index 5e4278a..4c748c4 100644
 +CONFIG_SIG_TONES ?= n
 +CONFIG_TALKAROUND ?= n
 +CONFIG_GPS_UTM ?= n
+diff --git a/boards/mduv380/freertos_board.h b/boards/mduv380/freertos_board.h
+new file mode 100644
+index 0000000..ac70a9f
+--- /dev/null
++++ b/boards/mduv380/freertos_board.h
+@@ -0,0 +1,12 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Copyright (c) 2026 Capsule+ (W5ADH)
++// FreeRTOS settings this radio changes from platform/stm32f4/FreeRTOSConfig.h (read before its defaults).
++// Capsule+: the HUD and Bubble screens and Capsule's radio code run deeper than the defaults (make stack-check: the UI
++// 80 bytes short, start-up 144, the radio task 16), so those stacks grow, and the heap they come from with them
++#ifndef FREERTOS_BOARD_H
++#define FREERTOS_BOARD_H
++#define UI_TASK_STACK_WORDS	528
++#define START_TASK_STACK	688
++#define RADIO_TASK_STACK	784
++#define configTOTAL_HEAP_SIZE	(28 * 1024 + 512)
++#endif
 diff --git a/config/features.mk b/config/features.mk
 index 9e5b777..f75ca07 100644
 --- a/config/features.mk
@@ -28083,6 +28141,23 @@ index 0000000..457ed9a
 +unsigned mdc1200_dec(mdc1200_dec_t *d, const int16_t *s, size_t n, mdc1200_packet_t *out);
 +
 +#endif
+diff --git a/core/net/tcp.c b/core/net/tcp.c
+index 9306676..385af89 100644
+--- a/core/net/tcp.c
++++ b/core/net/tcp.c
+@@ -60,7 +60,11 @@ typedef struct {
+ 	uint8_t txbuf[TCP_TXBUF];
+ } conn_t;
+ 
+-static RFOUNDRY_CPU_RAM conn_t conns[TCP_CONNS];
++// CPU RAM where the board has room for it; a board whose CCM is full puts them in main RAM (TCP_CONNS_SECTION empty)
++#ifndef TCP_CONNS_SECTION
++#define TCP_CONNS_SECTION RFOUNDRY_CPU_RAM
++#endif
++static TCP_CONNS_SECTION conn_t conns[TCP_CONNS];
+ static struct {
+ 	uint16_t port;
+ 	const tcp_app_t *app;
 diff --git a/core/net/tftp.c b/core/net/tftp.c
 index e5d2fe9..ab366a4 100644
 --- a/core/net/tftp.c
