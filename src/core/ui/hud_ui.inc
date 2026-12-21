@@ -788,7 +788,7 @@ static void hud_age(char *out, size_t cap, uint32_t ms)
 extern bool dmr_iddb_lookup(uint32_t id, char *out, size_t len) __attribute__((weak));
 // Capsule+: System Fusion, D-STAR and M17 (from Capsule). The talk target (l1), the mode's own detail (l2) and the
 // call sign heard, with D-STAR's slow-data message in note. True while a call is being received
-static void hud_trim_copy(char *dst, size_t cap, const char *src)	// a D-STAR call sign is padded with spaces
+static __attribute__((unused)) void hud_trim_copy(char *dst, size_t cap, const char *src)	// a D-STAR call sign is padded with spaces
 {
 	str_copy(dst, cap, src);
 	for (size_t n = strlen(dst); n > 0 && dst[n - 1] == ' '; n--)
@@ -2322,16 +2322,16 @@ static bool hud_buddies_key(const input_event_t *ev)
 // ---- Capsule+: other screens' pages in the HUD or Bubble look (Tools > Position, ui_gps.c) ------------------------
 // ui_hud_page_begin draws the strip and the title band and returns the first row's y, or -1 where the stock look
 // draws. Rows are "LABEL ... VALUE" lines with a rule under each; a big line leads with a word in a panel
+static char hp_s[40];	// one buffer for these pages' upper-case text, used a line at a time (main RAM is short)
+
 int ui_hud_page_begin(const char *title, const char *right)
 {
 	if (!hud_active() || gfx_width() < 150)
 		return -1;
-	static char t[32], r[24];
-	hud_upper(t, sizeof t, title);
-	hud_upper(r, sizeof r, right != NULL ? right : "");
+	hud_upper(hp_s, sizeof hp_s, title);
 	gfx_clear(hc.bg);
 	hud_strip(ui_view(), &ui_st);
-	return hud_title(HUD_BODY_Y, t, r, hc.amber) + (hud_small() ? 1 : 4);
+	return hud_title(HUD_BODY_Y, hp_s, right, hc.amber) + (hud_small() ? 1 : 4);	// right: digits, as given
 }
 
 int ui_hud_page_bottom(void)
@@ -2350,12 +2350,13 @@ bool ui_hud_page_row(int *y, const char *label, const char *value, int tone)
 	int rh = sm ? 12 : 22, w = gfx_width(), x0 = HUD_PAD + (sm ? 3 : 8), x1 = w - HUD_PAD - (sm ? 3 : 8);
 	if (*y + rh > ui_hud_page_bottom())
 		return false;
-	static char l[24], v[40];
-	hud_upper(l, sizeof l, label);
-	hud_upper(v, sizeof v, value);
-	int cy = *y + rh / 2 - 1;
-	int lw = l[0] ? hud_text(hs(11), x0, cy, l, hc.prim, HL, (x1 - x0) / 2) + (sm ? 4 : 10) : 0;
-	hud_text(hs(14), l[0] ? x1 : x0, cy, v, hud_tone(tone), l[0] ? HR : HL, x1 - x0 - lw);
+	int cy = *y + rh / 2 - 1, lw = 0;
+	if (label != NULL && label[0]) {
+		hud_upper(hp_s, sizeof hp_s, label);
+		lw = hud_text(hs(11), x0, cy, hp_s, hc.prim, HL, (x1 - x0) / 2) + (sm ? 4 : 10);
+	}
+	hud_upper(hp_s, sizeof hp_s, value);
+	hud_text(hs(14), lw ? x1 : x0, cy, hp_s, hud_tone(tone), lw ? HR : HL, x1 - x0 - lw);
 	gfx_fill(HUD_PAD + 2, *y + rh - 1, w - 2 * HUD_PAD - 4, 1, hc.line);
 	*y += rh;
 	return true;
@@ -2364,17 +2365,19 @@ bool ui_hud_page_row(int *y, const char *label, const char *value, int tone)
 void ui_hud_page_big(int *y, const char *left, int tone, const char *right)
 {
 	bool sm = hud_small();
-	int ph = sm ? 20 : 40, w = gfx_width(), x0 = HUD_PAD, bw = w - 2 * HUD_PAD;
-	static char l[24], r[16];
-	hud_upper(l, sizeof l, left);
-	hud_upper(r, sizeof r, right != NULL ? right : "");
+	int ph = sm ? 20 : 40, w = gfx_width(), x0 = HUD_PAD, bw = w - 2 * HUD_PAD, rw = 0;
 	color_t c = hud_tone(tone);
 	hu_panel(x0, *y, bw, ph, sm ? 4 : 9, HU_TL | HU_BR, hc.panel, c, sm ? 1 : 2);
-	int cy = *y + ph / 2 - 1, rw = r[0] ? hud_text(hs(24), x0 + bw - (sm ? 5 : 12), cy, r, hc.white, HR, bw / 2) + 8 : 0;
-	if (r[0])
-		hud_text(hs(24), x0 + (sm ? 5 : 12), cy, l, c, HL, bw - rw - (sm ? 10 : 24));
+	int cy = *y + ph / 2 - 1;
+	if (right != NULL && right[0]) {
+		hud_upper(hp_s, sizeof hp_s, right);
+		rw = hud_text(hs(24), x0 + bw - (sm ? 5 : 12), cy, hp_s, hc.white, HR, bw / 2) + 8;
+	}
+	hud_upper(hp_s, sizeof hp_s, left);
+	if (rw)
+		hud_text(hs(24), x0 + (sm ? 5 : 12), cy, hp_s, c, HL, bw - rw - (sm ? 10 : 24));
 	else
-		hud_text(hs(24), w / 2, cy, l, c, HC, bw - (sm ? 10 : 24));
+		hud_text(hs(24), w / 2, cy, hp_s, c, HC, bw - (sm ? 10 : 24));
 	*y += ph + (sm ? 2 : 6);
 }
 
