@@ -34,7 +34,7 @@ static struct {
 // The small screens (the MD-380 and MD-UV380's 160 x 128): the same interface, cut down (hud_small.inc)
 static bool hud_small(void)
 {
-	return CONFIG_UI_COLOR && gfx_bpp() != 1 && gfx_width() >= 160 && gfx_height() >= 128 && gfx_height() < 200;
+	return CONFIG_UI_COLOR && gfx_bpp() != 1 && gfx_width() >= 150 && gfx_height() >= 120 && gfx_height() < 200;	// the MD-380s: 160 x 128 less the inset the case hides (158 x 127)
 }
 
 static bool hud_active(void)

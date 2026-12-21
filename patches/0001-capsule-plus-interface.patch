@@ -2111,7 +2111,7 @@ index ec79772..e63d384 100644
  } ui_scr_t;
  
 diff --git a/core/ui/ui_screens.c b/core/ui/ui_screens.c
-index 16ac72e..78b10a5 100644
+index 16ac72e..af91d83 100644
 --- a/core/ui/ui_screens.c
 +++ b/core/ui/ui_screens.c
 @@ -1,5 +1,6 @@
@@ -2131,7 +2131,7 @@ index 16ac72e..78b10a5 100644
 +
 +bool ui_style_available(void)
 +{
-+	return gfx_bpp() != 1 && ((gfx_width() >= 200 && gfx_height() >= 300) || (gfx_width() >= 160 && gfx_height() >= 128));
++	return gfx_bpp() != 1 && ((gfx_width() >= 200 && gfx_height() >= 300) || (gfx_width() >= 150 && gfx_height() >= 120 && gfx_height() < 200));	// the small screens, less their inset (hud_small)
 +}
 +
 +void ui_visual_style_set(uint8_t style)
