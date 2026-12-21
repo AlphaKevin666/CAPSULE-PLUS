@@ -36,8 +36,8 @@ jobs:
         env:
           ADDRS: ${{ github.event.inputs.addrs }}
         run: |
-          ELF=$(find build -name '*.elf' -path '*dm32*' | head -1)
-          [ -n "$ELF" ] || ELF=$(find build -name '*.elf' | head -1)
+          ELF=$(find build -name '*.elf' -path '*/dm32/*' | head -1)	# the English image (dm32-es: the Spanish one)
+          [ -n "$ELF" ] || ELF=$(find build -name '*.elf' | grep -v -- -es/ | head -1)
           echo "elf: $ELF"
           sha256sum dist/*.bin || true
           for a in $ADDRS; do
