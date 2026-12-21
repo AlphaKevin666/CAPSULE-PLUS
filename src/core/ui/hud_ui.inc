@@ -1066,13 +1066,13 @@ static void hud_home_single(const radio_view_t *v, const ui_state_t *s)
 	int by = y0 + wh + 2, bh = HUD_BAR_Y - 2 - by;
 	int lw = ww * 62 / 100, rx0 = x0 + lw + 3, rw = ww - lw - 3;
 	hu_panel(x0, by, lw, bh, 10, HU_TR | HU_BL, hc.panel, hc.dim, 1);
-	int bx = x0 + 9, bw = lw - 21;
+	int bx = x0 + 9, bw = lw - 21, bly = by + bh - 14;	// bly: the bottom line, clear of the panel's edge
 	if (busy) {
 		hu_chev(bx, by + 15, 10, hc.amber);
 		hud_upper(up, sizeof up, l1);
 		hud_text(18, bx + 18, by + 15, up, hc.white, HL, bw - 18);
-		hud_text(11, bx, by + 34, analog ? "" : l2, hc.dim, HL, bw);
-		gfx_fill(bx, by + 44, bw, 1, hc.line);
+		hud_text(11, bx, bly - 21, analog ? "" : l2, hc.dim, HL, bw);
+		gfx_fill(bx, bly - 11, bw, 1, hc.line);
 		uint32_t secs = tx ? v->tx_elapsed_ms / 1000u : 0;
 #if CONFIG_DMR
 		if (!tx && v->ch.mode == RADIO_MODE_DMR)
@@ -1080,10 +1080,10 @@ static void hud_home_single(const radio_view_t *v, const ui_state_t *s)
 #endif
 		sb_init(&b, opt, sizeof opt);
 		sb_mmss(&b, secs);
-		hud_text(11, bx, by + 56, "TIME", hc.dim, HL, bw / 2);
-		hud_text(14, bx + bw, by + 56, opt, tx ? hc.tx : hc.rx, HR, bw / 2);
+		hud_text(11, bx, bly, "TIME", hc.dim, HL, bw / 2);
+		hud_text(14, bx + bw, bly, opt, tx ? hc.tx : hc.rx, HR, bw / 2);
 	} else {
-		hud_text(11, bx, by + 12, "LAST HEARD", hc.prim, HL, bw);
+		hud_text(11, bx, by + 10, "LAST HEARD", hc.prim, HL, bw);
 		bool any = false;
 #if CONFIG_DMR
 		for (uint8_t i = 0; i < ui_recent_count() && !any; i++) {
@@ -1091,15 +1091,16 @@ static void hud_home_single(const radio_view_t *v, const ui_state_t *s)
 			if (!r || r->out)	// the list holds DMR calls
 				continue;
 			hud_split_caller(r->name, r->src, call, sizeof call, name, sizeof name, loc, sizeof loc);
-			hud_text(18, bx, by + 29, call, hc.white, HL, bw);
-			hud_text(14, bx, by + 46, name, hc.white, HL, bw);
+			// four lines spread between the label and the bottom line (they ran past the panel's edge)
+			hud_text(18, bx, by + 10 + (bly - by - 10) * 35 / 100, call, hc.white, HL, bw);
+			hud_text(14, bx, by + 10 + (bly - by - 10) * 67 / 100, name, hc.white, HL, bw);
 			sb_init(&b, opt, sizeof opt);
 			sb_str(&b, r->group ? "TG " : "PC ");
 			sb_u32(&b, r->dst, 1);
 			static char age[16];
 			hud_age(age, sizeof age, s->now_ms - r->ms);
-			int aw = hud_text(11, bx + bw, by + 61, age, hc.dim, HR, bw / 2);
-			hud_text(11, bx, by + 61, opt, hc.dim, HL, bw - aw - 6);
+			int aw = hud_text(11, bx + bw, bly, age, hc.dim, HR, bw / 2);
+			hud_text(11, bx, bly, opt, hc.dim, HL, bw - aw - 6);
 			any = true;
 		}
 #endif
