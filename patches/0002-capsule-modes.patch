@@ -64384,10 +64384,10 @@ index 14f2bee..1ecaaf0 100644
 +};
 +#endif
 diff --git a/core/ui/ui_gps.c b/core/ui/ui_gps.c
-index ad379c3..f0197d0 100644
+index ad379c3..82b1cfc 100644
 --- a/core/ui/ui_gps.c
 +++ b/core/ui/ui_gps.c
-@@ -1,20 +1,24 @@
+@@ -1,34 +1,46 @@
  // SPDX-License-Identifier: MIT
  // Copyright (c) 2026 The RadioFoundry Authors
 +// Copyright (c) 2026 lyra XE1POC (changes)
@@ -64415,11 +64415,18 @@ index ad379c3..f0197d0 100644
  static const char sys_letter[UI_GNSS_COUNT] = { 'G', 'R', 'E', 'C', 'J' };
  static const char *const sys_names[UI_GNSS_COUNT] = { "GPS", "GLONASS", "Galileo", "BeiDou", "QZSS" };
  static const char *const sys_short[UI_GNSS_COUNT] = { "GPS", "GLO", "GAL", "BDS", "QZS" };
-@@ -22,13 +26,14 @@ static const char *const sys_short[UI_GNSS_COUNT] = { "GPS", "GLO", "GAL", "BDS"
+ #define SNR_FULL	50	// dB-Hz for a full bar: a strong satellite under open sky
  
  static uint8_t page;
++static bool themed;	// Capsule+: this draw is in the HUD or Bubble look (ui_hud_page_*)
  
 -// A tall panel has room for the grid on Status: three pages, no Grid page
++// The last row's bottom: the hint row's top, or the themed page's key bar
++static int bottom_y(void)
++{
++	return themed ? ui_hud_page_bottom() : ui_layout.hint_y;
++}
++
 +// A tall panel has room for the grid on Status, without a separate Grid page
  static uint8_t page_count(void)
  {
@@ -64433,7 +64440,7 @@ index ad379c3..f0197d0 100644
  static color_t sys_color(uint8_t sys)
  {
  	static const color_t dark[UI_GNSS_COUNT] = {
-@@ -39,7 +44,8 @@ static color_t sys_color(uint8_t sys)
+@@ -39,7 +51,8 @@ static color_t sys_color(uint8_t sys)
  		RGB565(0x00, 0x58, 0xC8), RGB565(0xC0, 0x18, 0x18), RGB565(0x98, 0x70, 0x00), RGB565(0x00, 0x80, 0x38),
  		RGB565(0x78, 0x30, 0xC0),
  	};
@@ -64443,7 +64450,19 @@ index ad379c3..f0197d0 100644
  		return ui_col.fg;
  	bool light_bg = ((ui_col.bg >> 5) & 0x3Fu) > 0x20u;
  	return light_bg ? light[sys] : dark[sys];
-@@ -169,12 +175,112 @@ static bool row(int *y, const char *label, const char *value, color_t vc)
+@@ -160,8 +173,10 @@ static void count_sats(uint8_t used[UI_GNSS_COUNT], uint8_t seen[UI_GNSS_COUNT])
+ // "label  value" rows from y; false once the next would run into the hint row
+ static bool row(int *y, const char *label, const char *value, color_t vc)
+ {
++	if (themed)
++		return ui_hud_page_row(y, label, value, vc == ui_col.dim ? 1 : vc == ui_col.warn ? 3 : 0);
+ 	const font_t *f = ui_layout.small;
+-	if (*y + f->h > ui_layout.hint_y)
++	if (*y + f->h > bottom_y())
+ 		return false;
+ 	int x = gfx_text(f, 0, *y, label, ui_col.dim);
+ 	gfx_text(f, x + f->w, *y, value, vc);
+@@ -169,19 +184,139 @@ static bool row(int *y, const char *label, const char *value, color_t vc)
  	return true;
  }
  
@@ -64553,11 +64572,19 @@ index ad379c3..f0197d0 100644
  	sbuf_t b;
  	const font_t *big = gfx_width() >= 200 ? ui_layout.large : ui_layout.medium;
 -	bool grid = page_count() == PG_GRID && p->fix;	// the Grid page's facts here too
+-	gfx_text(big, 0, y, fix_word(p), p->fix ? ui_col.rx : ui_col.warn);
+-	if (grid) {
 +	bool grid = gfx_height() >= UI_TALL_PX && p->fix;	// tall panels have no separate Grid page
- 	gfx_text(big, 0, y, fix_word(p), p->fix ? ui_col.rx : ui_col.warn);
- 	if (grid) {
++	if (themed) {	// the fix in a panel, the grid square beside it (every screen size)
++		char loc[7];
++		locator(loc, p->lat_e7, p->lon_e7);
++		ui_hud_page_big(&y, fix_word(p), p->fix ? 2 : 3, p->fix ? loc : NULL);
++		y -= big->h + 1;	// the panel took its own room
++	} else
++		gfx_text(big, 0, y, fix_word(p), p->fix ? ui_col.rx : ui_col.warn);
++	if (grid && !themed) {
  		char loc[7];
-@@ -182,6 +288,20 @@ static void draw_status(const ui_position_t *p, int y)
+ 		locator(loc, p->lat_e7, p->lon_e7);
  		gfx_text(big, gfx_width() - gfx_text_width(big, loc) - 2, y, loc, ui_col.fg);
  	}
  	y += big->h + 1;
@@ -64578,29 +64605,29 @@ index ad379c3..f0197d0 100644
  	sb_init(&b, buf, sizeof buf);
  	sb_u32(&b, p->sats, 1);
  	sb_str(&b, TR(GPS_BODY_USED, " used, "));
-@@ -189,45 +309,12 @@ static void draw_status(const ui_position_t *p, int y)
+@@ -189,45 +324,12 @@ static void draw_status(const ui_position_t *p, int y)
  	sb_str(&b, TR(GPS_BODY_SEEN, " seen"));
  	if (!row(&y, TR(GPS_LABEL_SATS, "Sats"), buf, ui_col.fg))
  		return;
 -	if (p->fix) {
--		sb_init(&b, buf, sizeof buf);
++	if (p->fix && p->alt_ok) {
+ 		sb_init(&b, buf, sizeof buf);
 -		sb_coord(&b, p->lat_e7, 'N', 'S');
 -		if (!row(&y, TR(GPS_LABEL_LAT, "Lat"), buf, ui_col.fg))
--			return;
++		sb_i32(&b, p->alt_m);
++		sb_str(&b, " m");
++		if (!row(&y, TR(GPS_LABEL_ALT, "Alt"), buf, ui_col.fg))
+ 			return;
 -		if (grid) {
 -			sb_init(&b, buf, sizeof buf);
 -			sb_dms(&b, p->lat_e7, 'N', 'S');
 -			if (!row(&y, "   ", buf, ui_col.dim))
 -				return;
 -		}
-+	if (p->fix && p->alt_ok) {
- 		sb_init(&b, buf, sizeof buf);
+-		sb_init(&b, buf, sizeof buf);
 -		sb_coord(&b, p->lon_e7, 'E', 'W');
 -		if (!row(&y, TR(GPS_LABEL_LON, "Lon"), buf, ui_col.fg))
-+		sb_i32(&b, p->alt_m);
-+		sb_str(&b, " m");
-+		if (!row(&y, TR(GPS_LABEL_ALT, "Alt"), buf, ui_col.fg))
- 			return;
+-			return;
 -		if (grid) {
 -			sb_init(&b, buf, sizeof buf);
 -			sb_dms(&b, p->lon_e7, 'E', 'W');
@@ -64628,14 +64655,85 @@ index ad379c3..f0197d0 100644
  	}
  	if (p->hdop10 != 0xFFFFu && p->fix) {
  		sb_init(&b, buf, sizeof buf);
-@@ -465,20 +552,47 @@ static void draw_grid(const ui_position_t *p, int y)
+@@ -264,7 +366,7 @@ static void legend(int x, int y, int cols, int col_w, const uint8_t used[], cons
+ 		sb_chr(&b, '/');
+ 		sb_u32(&b, seen[s], 1);
+ 		int ly = y + (k / cols) * (f->h + 1);
+-		if (ly + f->h > ui_layout.hint_y)
++		if (ly + f->h > bottom_y())
+ 			return;
+ 		gfx_text(f, x + (k % cols) * col_w, ly, buf, sys_color(s));
+ 		k++;
+@@ -318,7 +420,7 @@ static bool label_clear(uint8_t i, uint32_t labeled, uint32_t left, int lx, int
+ 
+ static void draw_sky(const ui_position_t *p, int y)
+ {
+-	int w = gfx_width(), h = ui_layout.hint_y - y - 1;
++	int w = gfx_width(), h = bottom_y() - y - 1;
+ 	uint8_t used[UI_GNSS_COUNT], seen[UI_GNSS_COUNT];
+ 	count_sats(used, seen);
+ 	int systems = 0;
+@@ -389,8 +491,12 @@ static void draw_signal(const ui_position_t *p, int y)
+ 	sb_str(&b, TR(PART_OF, " of "));
+ 	sb_u32(&b, p->in_view, 1);
+ 	sb_str(&b, TR(GPS_BODY_IN_THE_FIX, " in the fix"));
+-	gfx_text(ui_layout.small, 0, y, buf, ui_col.fg);
+-	y += ui_layout.small->h + 2;
++	if (themed)
++		ui_hud_page_row(&y, "", buf, 0);
++	else {
++		gfx_text(ui_layout.small, 0, y, buf, ui_col.fg);
++		y += ui_layout.small->h + 2;
++	}
+ 	ui_gps_sat_t s;
+ 	uint8_t n = 0;		// bars: the satellites with a signal (one without has no bar to show)
+ 	for (uint8_t i = 0; ui_svc_gps_sat(i, &s); i++)
+@@ -406,7 +512,7 @@ static void draw_signal(const ui_position_t *p, int y)
+ 	// then has two bars' width), else none
+ 	int need = t->w * 2 + 2;
+ 	int rows = pitch >= need ? 1 : 2 * pitch >= need ? 2 : 0;
+-	int base = ui_layout.hint_y - 2 - rows * t->h;
++	int base = bottom_y() - 2 - rows * t->h;
+ 	int hmax = base - y;
+ 	if (hmax < 4)
+ 		return;
+@@ -440,14 +546,21 @@ static void draw_grid(const ui_position_t *p, int y)
+ 	char buf[24];
+ 	sbuf_t b;
+ 	if (!p->fix) {
+-		gfx_text(ui_layout.small, 0, y, TR(GPS_EMPTY_NO_FIX, "No fix yet"), ui_col.warn);
++		if (themed)
++			ui_hud_page_row(&y, "", TR(GPS_EMPTY_NO_FIX, "No fix yet"), 3);
++		else
++			gfx_text(ui_layout.small, 0, y, TR(GPS_EMPTY_NO_FIX, "No fix yet"), ui_col.warn);
+ 		return;
+ 	}
+ 	char loc[7];
+ 	locator(loc, p->lat_e7, p->lon_e7);
+-	const font_t *big = gfx_text_width(ui_layout.large, loc) <= w ? ui_layout.large : ui_layout.medium;
+-	gfx_text(big, (w - gfx_text_width(big, loc)) / 2, y, loc, ui_col.fg);
+-	y += big->h + 2;
++	if (themed) {
++		ui_hud_page_big(&y, loc, 0, NULL);
++	} else {
++		const font_t *big = gfx_text_width(ui_layout.large, loc) <= w ? ui_layout.large : ui_layout.medium;
++		gfx_text(big, (w - gfx_text_width(big, loc)) / 2, y, loc, ui_col.fg);
++		y += big->h + 2;
++	}
+ 	sb_init(&b, buf, sizeof buf);
+ 	sb_dms(&b, p->lat_e7, 'N', 'S');
+ 	if (!row(&y, "", buf, ui_col.fg))
+@@ -465,23 +578,72 @@ static void draw_grid(const ui_position_t *p, int y)
  	row(&y, "", buf, ui_col.dim);
  }
  
 +static void draw_clock(const ui_position_t *p, int y)
 +{
 +	if (!p->fix || p->utc_hms == 0xFFFFFFFFu) {
-+		gfx_text(ui_layout.small, 0, y, TR(GPS_EMPTY_NO_FIX, "No fix yet"), ui_col.warn);
++		if (themed)
++			ui_hud_page_row(&y, "", TR(GPS_EMPTY_NO_FIX, "No fix yet"), 3);
++		else
++			gfx_text(ui_layout.small, 0, y, TR(GPS_EMPTY_NO_FIX, "No fix yet"), ui_col.warn);
 +		return;
 +	}
 +	char text[16];
@@ -64660,14 +64758,33 @@ index ad379c3..f0197d0 100644
  static void gps_draw(void)
  {
  	ui_position_t p;
- 	gfx_clear(ui_col.bg);
+-	gfx_clear(ui_col.bg);
 -	int y = ui_draw_top(ui_view(), &ui_st, "GPS", tr(page_names[page])) + 2;
 +	uint8_t current = gfx_height() >= UI_TALL_PX && page == PG_GRID ? PG_CLOCK : page;
-+	int y = ui_draw_top(ui_view(), &ui_st, "GPS", tr(page_names[current])) + 2;
++	static char note[12];
++	sbuf_t nb;
++	sb_init(&nb, note, sizeof note);
++	sb_u32(&nb, (uint32_t)page + 1u, 1);
++	sb_chr(&nb, '/');
++	sb_u32(&nb, page_count(), 1);
++	int y = ui_hud_page_begin(tr(page_names[current]), note);
++	themed = y >= 0;
++	if (!themed) {
++		gfx_clear(ui_col.bg);
++		y = ui_draw_top(ui_view(), &ui_st, "GPS", tr(page_names[current])) + 2;
++	}
  	if (!ui_svc_position(&p)) {
- 		gfx_text(ui_layout.small, 0, y, TR(GPS_WHY_NO_GPS_OR_OFF, "No GPS, or it is off"), ui_col.warn);
- 		gfx_text(ui_layout.small, 0, y + ui_layout.small->h + 2,
- 			TR(GPS_FIX_SETTINGS_LOCATION, "Settings > Location"), ui_col.dim);
+-		gfx_text(ui_layout.small, 0, y, TR(GPS_WHY_NO_GPS_OR_OFF, "No GPS, or it is off"), ui_col.warn);
+-		gfx_text(ui_layout.small, 0, y + ui_layout.small->h + 2,
+-			TR(GPS_FIX_SETTINGS_LOCATION, "Settings > Location"), ui_col.dim);
++		if (themed) {
++			ui_hud_page_row(&y, "", TR(GPS_WHY_NO_GPS_OR_OFF, "No GPS, or it is off"), 3);
++			ui_hud_page_row(&y, "", TR(GPS_FIX_SETTINGS_LOCATION, "Settings > Location"), 1);
++		} else {
++			gfx_text(ui_layout.small, 0, y, TR(GPS_WHY_NO_GPS_OR_OFF, "No GPS, or it is off"), ui_col.warn);
++			gfx_text(ui_layout.small, 0, y + ui_layout.small->h + 2,
++				TR(GPS_FIX_SETTINGS_LOCATION, "Settings > Location"), ui_col.dim);
++		}
  	} else {
 -		switch (page) {
 +		switch (current) {
@@ -64678,6 +64795,13 @@ index ad379c3..f0197d0 100644
  		default: draw_status(&p, y); break;
  		}
  	}
++	if (themed) {
++		ui_hud_page_end("", "BACK");
++		return;
++	}
+ 	ui_draw_bottom(&ui_st, TR(GPS_HINT, "Up Down page  Back"));
+ 	ui_draw_banner(&ui_st);
+ }
 diff --git a/core/ui/ui_menus.c b/core/ui/ui_menus.c
 index c4be1fe..4e5b664 100644
 --- a/core/ui/ui_menus.c
@@ -71518,7 +71642,7 @@ index c4be1fe..4e5b664 100644
  	[SCR_SCOPE] = &hud_scope_screen,
  	[SCR_BUDDIES] = &hud_buddies_screen,
 diff --git a/core/ui/ui_nav.h b/core/ui/ui_nav.h
-index e63d384..5b42680 100644
+index e63d384..b166a26 100644
 --- a/core/ui/ui_nav.h
 +++ b/core/ui/ui_nav.h
 @@ -1,6 +1,7 @@
@@ -71635,7 +71759,7 @@ index e63d384..5b42680 100644
  void ui_push(uint8_t scr, uint16_t arg);
  void ui_pop(void);
  #if CONFIG_BACKLIGHT_TEST
-@@ -153,8 +218,13 @@ bool ui_has_action(uint8_t action);
+@@ -153,8 +218,20 @@ bool ui_has_action(uint8_t action);
  void ui_apply_setting(uint8_t id, int32_t v);
  // Scan on / off (quick 7, Tools 1, long SK2), with a toast that says what scans: the zone, or the band in the VFO
  void ui_scan_toggle(void);
@@ -71645,11 +71769,18 @@ index e63d384..5b42680 100644
 +// Capsule Buddy Alert: who # on Home would add (the station heard, or the last one in two minutes)
 +bool ui_buddy_candidate(ui_buddy_t *c);
 +void ui_restricted_unlock(void);
-+void ui_scope_reopen(void);		// the band scope again, as it was before TUNE (Back on Home)
++void ui_scope_reopen(void);
++// Capsule+: a page of another screen in the HUD or Bubble look (hud_ui.inc). begin returns the first row's y, or -1
++// where the stock look draws; tone 0 normal, 1 dim, 2 good (green), 3 warning (amber)
++int ui_hud_page_begin(const char *title, const char *right);
++int ui_hud_page_bottom(void);
++bool ui_hud_page_row(int *y, const char *label, const char *value, int tone);
++void ui_hud_page_big(int *y, const char *left, int tone, const char *right);
++void ui_hud_page_end(const char *left, const char *right);		// the band scope again, as it was before TUNE (Back on Home)
  // A list row's number key ('1'..'9', '0')
  void item_num_set(ui_item_t *it, uint16_t n);
  
-@@ -185,6 +255,9 @@ void ui_menus_save_failed(void);	// a codeplug write failed: what waited for it
+@@ -185,6 +262,9 @@ void ui_menus_save_failed(void);	// a codeplug write failed: what waited for it
  #if CONFIG_ZONE_EDIT
  // A list shows again, or the codeplug changed under it (ui_menus.c): the zone editor's focus follows its change
  void ui_menus_resume(void);
@@ -71659,7 +71790,7 @@ index e63d384..5b42680 100644
  // The codeplug changed and no zone change of ours is queued: the editor's screens read their zone again
  void ui_menus_codeplug(void);
  #endif
-@@ -201,13 +274,35 @@ bool ui_t9_match(const char *text, const char *keys);
+@@ -201,13 +281,35 @@ bool ui_t9_match(const char *text, const char *keys);
  // Find: rerun the search for ui_st query; the screen's rows
  void ui_find_run(void);
  void ui_find_set(const char *q);

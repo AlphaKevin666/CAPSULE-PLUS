@@ -2318,6 +2318,72 @@ static bool hud_buddies_key(const input_event_t *ev)
 	}
 }
 
+
+// ---- Capsule+: other screens' pages in the HUD or Bubble look (Tools > Position, ui_gps.c) ------------------------
+// ui_hud_page_begin draws the strip and the title band and returns the first row's y, or -1 where the stock look
+// draws. Rows are "LABEL ... VALUE" lines with a rule under each; a big line leads with a word in a panel
+int ui_hud_page_begin(const char *title, const char *right)
+{
+	if (!hud_active() || gfx_width() < 150)
+		return -1;
+	static char t[32], r[24];
+	hud_upper(t, sizeof t, title);
+	hud_upper(r, sizeof r, right != NULL ? right : "");
+	gfx_clear(hc.bg);
+	hud_strip(ui_view(), &ui_st);
+	return hud_title(HUD_BODY_Y, t, r, hc.amber) + (hud_small() ? 1 : 4);
+}
+
+int ui_hud_page_bottom(void)
+{
+	return HUD_BAR_Y - 2;
+}
+
+static color_t hud_tone(int tone)
+{
+	return tone == 1 ? hc.dim : tone == 2 ? hc.rx : tone == 3 ? hc.amber : hc.white;
+}
+
+bool ui_hud_page_row(int *y, const char *label, const char *value, int tone)
+{
+	bool sm = hud_small();
+	int rh = sm ? 12 : 22, w = gfx_width(), x0 = HUD_PAD + (sm ? 3 : 8), x1 = w - HUD_PAD - (sm ? 3 : 8);
+	if (*y + rh > ui_hud_page_bottom())
+		return false;
+	static char l[24], v[40];
+	hud_upper(l, sizeof l, label);
+	hud_upper(v, sizeof v, value);
+	int cy = *y + rh / 2 - 1;
+	int lw = l[0] ? hud_text(hs(11), x0, cy, l, hc.prim, HL, (x1 - x0) / 2) + (sm ? 4 : 10) : 0;
+	hud_text(hs(14), l[0] ? x1 : x0, cy, v, hud_tone(tone), l[0] ? HR : HL, x1 - x0 - lw);
+	gfx_fill(HUD_PAD + 2, *y + rh - 1, w - 2 * HUD_PAD - 4, 1, hc.line);
+	*y += rh;
+	return true;
+}
+
+void ui_hud_page_big(int *y, const char *left, int tone, const char *right)
+{
+	bool sm = hud_small();
+	int ph = sm ? 20 : 40, w = gfx_width(), x0 = HUD_PAD, bw = w - 2 * HUD_PAD;
+	static char l[24], r[16];
+	hud_upper(l, sizeof l, left);
+	hud_upper(r, sizeof r, right != NULL ? right : "");
+	color_t c = hud_tone(tone);
+	hu_panel(x0, *y, bw, ph, sm ? 4 : 9, HU_TL | HU_BR, hc.panel, c, sm ? 1 : 2);
+	int cy = *y + ph / 2 - 1, rw = r[0] ? hud_text(hs(24), x0 + bw - (sm ? 5 : 12), cy, r, hc.white, HR, bw / 2) + 8 : 0;
+	if (r[0])
+		hud_text(hs(24), x0 + (sm ? 5 : 12), cy, l, c, HL, bw - rw - (sm ? 10 : 24));
+	else
+		hud_text(hs(24), w / 2, cy, l, c, HC, bw - (sm ? 10 : 24));
+	*y += ph + (sm ? 2 : 6);
+}
+
+void ui_hud_page_end(const char *left, const char *right)
+{
+	hud_keys(&ui_st, left, right);
+	ui_draw_banner(&ui_st);
+}
+
 static void hud_buddies_draw(void)
 {
 	const radio_view_t *v = ui_view();
