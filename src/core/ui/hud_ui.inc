@@ -91,7 +91,12 @@ static void hud_palette(void)
 		  { 235, 190, 255 }, { 150, 90, 190 }, { 70, 28, 100 }, { 250, 235, 255 }, { 76, 255, 138 }, { 255, 77, 94 },
 		  { 255, 80, 190 }, { 14, 52, 34 } },
 	};
-	unsigned st = ui_visual_style(), k = st >= UI_STYLE_HUD_AMBER && st <= UI_STYLE_HUD_VIOLET ? st - UI_STYLE_HUD_AMBER + 1 : 0;
+#if CONFIG_UI_BUBBLE
+	unsigned st = ui_visual_style();	// the style setting comes with the Visual style list
+#else
+	unsigned st = UI_STYLE_HUD;
+#endif
+	unsigned k = st >= UI_STYLE_HUD_AMBER && st <= UI_STYLE_HUD_VIOLET ? st - UI_STYLE_HUD_AMBER + 1 : 0;
 	static color_t *const dst[15] = { &hc.bg, &hc.panel, &hc.band, &hc.deep, &hc.wall, &hc.wall_dim, &hc.prim, &hc.bright, &hc.dim,
 			     &hc.line, &hc.white, &hc.rx, &hc.tx, &hc.amber, &hc.rxd };
 	for (int i = 0; i < 15; i++)
