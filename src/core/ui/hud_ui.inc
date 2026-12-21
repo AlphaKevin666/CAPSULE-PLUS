@@ -2771,12 +2771,12 @@ static bool hud_home(const radio_view_t *v, const ui_state_t *s)
 {
 	if (!hud_active() || !hud_home_ok(v))
 		return false;
+	if (hud_small())
+		return hsm_home(v, s);	// the small screens' layouts, drawn in either look
 #if CONFIG_UI_BUBBLE
 	if (custom_ui_enabled())
 		return bub_home(v, s);
 #endif
-	if (hud_small())
-		return hsm_home(v, s);
 	bool pop = hp.shown && hud_pop_context(s);
 	if (hp.cmd) {
 		hud_home_cmd(v, s);
@@ -2889,10 +2889,12 @@ static void hud_icon(int kind, int cx, int cy, color_t c)
 
 static bool hud_list(const radio_view_t *v, const ui_state_t *s, const ui_list_t *l)
 {
-	if (!hud_drawn() || l->body != NULL || l->header != NULL)
+	if (!hud_active() || l->body != NULL || l->header != NULL)
 		return false;	// text pages and search results keep their own layout
 	if (hud_small())
-		return hsm_list(v, s, l);
+		return hsm_list(v, s, l);	// in either look
+	if (!hud_drawn())
+		return false;
 	int w = gfx_width();
 	int top = HUD_BODY_Y + 2, bot = HUD_BAR_Y - 2;
 	gfx_clear(hc.bg);
@@ -3031,10 +3033,10 @@ static void hud_quick_cell(int i, int x, int y, int cw, int ch, const radio_view
 
 static bool hud_quick(const radio_view_t *v, const ui_state_t *s)
 {
+	if (hud_active() && hud_small())
+		return hsm_quick(v, s);	// in either look
 	if (!hud_drawn())
 		return false;
-	if (hud_small())
-		return hsm_quick(v, s);
 	int w = gfx_width();
 	int x0 = HUD_PAD, bw = w - 2 * HUD_PAD;
 	int y = HUD_BODY_Y + 2, bot = HUD_BAR_Y - 2;

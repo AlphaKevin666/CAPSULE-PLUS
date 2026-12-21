@@ -373,7 +373,17 @@ typedef struct {
 	const cu_sglyph_t *g;
 	const uint8_t *bits;
 } cu_sface_t;
+#ifndef CU_SAIRA_SMALL
+#define CU_SAIRA_SMALL 0	// 1: the small faces anyway (the simulator, to show the small screens)
+#endif
+#if CONFIG_FONT_XL && !CU_SAIRA_SMALL
 #include "fonts/saira_bold.inc"
+#else
+// the MD-380 and MD-UV380's 160 x 128 screen: smaller faces (tools/sairaconv.py small)
+#include "fonts/saira_small.inc"
+#define cu_saira cu_saira_sm
+#define CU_SAIRA_COUNT CU_SAIRA_SM_COUNT
+#endif
 
 // Which face a firmware font's slot stands for (the layout's tiny, small, medium and large)
 static int cu_slot_px(const font_t *f)
@@ -483,7 +493,7 @@ static bool cu_cell(const font_t *f, int x, int y, uint8_t c, color_t fg)
 
 void ui_custom_cells(bool on)
 {
-	gfx_cell_hook = on && custom_ui_enabled() ? cu_cell : NULL;
+	gfx_cell_hook = on && custom_ui_enabled() && gfx_height() >= 300 ? cu_cell : NULL;	// small screens: stock cells
 }
 
 enum { CU_LEFT, CU_CENTER, CU_RIGHT };
