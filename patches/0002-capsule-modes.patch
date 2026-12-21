@@ -1520,7 +1520,7 @@ index 053b8ca..61c37d6 100644
  # The codec slot and windows come from boards/dm32/memory.ld (__codec_*); profile is the id rfoundry gives a merged codec
  [codec]
 diff --git a/boards/dm32/config.mk b/boards/dm32/config.mk
-index bbf3ceb..3573876 100644
+index bbf3ceb..016d9df 100644
 --- a/boards/dm32/config.mk
 +++ b/boards/dm32/config.mk
 @@ -1,17 +1,21 @@
@@ -1544,7 +1544,7 @@ index bbf3ceb..3573876 100644
  # channel name; text is anti-aliased, and lists and labels are one size up (9x18)
 +CONFIG_DSTAR ?= y
  CONFIG_FONT_XL ?= y
-+CONFIG_UI_KAWAII ?= y
++CONFIG_UI_KAWAII ?= n	# Capsule+: no Kawaii looks (the HUD and Bubble instead)
 +CONFIG_DMR_REPLAY ?= $(CONFIG_DMR)
 +# The default image omits the single-frequency repeater to save main RAM.
 +CONFIG_SFR ?= n
@@ -71477,7 +71477,7 @@ index c4be1fe..91d52b3 100644
  	[SCR_SCOPE] = &hud_scope_screen,
  	[SCR_BUDDIES] = &hud_buddies_screen,
 diff --git a/core/ui/ui_nav.h b/core/ui/ui_nav.h
-index e63d384..c37335f 100644
+index e63d384..5b42680 100644
 --- a/core/ui/ui_nav.h
 +++ b/core/ui/ui_nav.h
 @@ -1,6 +1,7 @@
@@ -71564,16 +71564,17 @@ index e63d384..c37335f 100644
  // A filtered list's raw row and its label (NULL: empty); false stops the pass
  typedef bool (*ui_raw_fn)(uint16_t raw, const char *label, void *ctx);
  
-@@ -112,7 +168,7 @@ typedef struct {
+@@ -112,9 +168,7 @@ typedef struct {
  	bool (*key)(const input_event_t *ev);		// screen keys before the list's own (true: used)
  	void (*draw)(void);				// own drawing instead of the list
  	void (*enter)(void);				// on push
 -#if CONFIG_BACKLIGHT_TEST
-+#if CONFIG_BACKLIGHT_TEST || CONFIG_TONE_SCAN || CONFIG_MONITOR_SCAN || CONFIG_CW || CONFIG_SATELLITE_TLE || CONFIG_BAND_SCOPE
  	void (*leave)(void);				// on leaving the stack (BACK, Home, replaced)
- #endif
+-#endif
  	const ui_filter_def_t *filter;			// SF_FILTER: the rows before filtering (NULL: not a filtered list)
-@@ -123,8 +179,19 @@ extern ui_state_t ui_st;
+ } ui_scr_def_t;
+ 
+@@ -123,8 +177,19 @@ extern ui_state_t ui_st;
  extern ui_target_t ui_target;		// the target of SCR_ACTIONS / SCR_COMPOSE
  
  const radio_view_t *ui_view(void);
@@ -71593,7 +71594,7 @@ index e63d384..c37335f 100644
  void ui_push(uint8_t scr, uint16_t arg);
  void ui_pop(void);
  #if CONFIG_BACKLIGHT_TEST
-@@ -153,8 +220,13 @@ bool ui_has_action(uint8_t action);
+@@ -153,8 +218,13 @@ bool ui_has_action(uint8_t action);
  void ui_apply_setting(uint8_t id, int32_t v);
  // Scan on / off (quick 7, Tools 1, long SK2), with a toast that says what scans: the zone, or the band in the VFO
  void ui_scan_toggle(void);
@@ -71603,11 +71604,11 @@ index e63d384..c37335f 100644
 +// Capsule Buddy Alert: who # on Home would add (the station heard, or the last one in two minutes)
 +bool ui_buddy_candidate(ui_buddy_t *c);
 +void ui_restricted_unlock(void);
-+void ui_scope_reopen(void);		// the band scope again, as it was before TUNE (Back on Home)	// Restricted Mode: Home's hold OK, the PIN to leave it
++void ui_scope_reopen(void);		// the band scope again, as it was before TUNE (Back on Home)
  // A list row's number key ('1'..'9', '0')
  void item_num_set(ui_item_t *it, uint16_t n);
  
-@@ -185,6 +257,9 @@ void ui_menus_save_failed(void);	// a codeplug write failed: what waited for it
+@@ -185,6 +255,9 @@ void ui_menus_save_failed(void);	// a codeplug write failed: what waited for it
  #if CONFIG_ZONE_EDIT
  // A list shows again, or the codeplug changed under it (ui_menus.c): the zone editor's focus follows its change
  void ui_menus_resume(void);
@@ -71617,7 +71618,7 @@ index e63d384..c37335f 100644
  // The codeplug changed and no zone change of ours is queued: the editor's screens read their zone again
  void ui_menus_codeplug(void);
  #endif
-@@ -201,13 +276,35 @@ bool ui_t9_match(const char *text, const char *keys);
+@@ -201,13 +274,35 @@ bool ui_t9_match(const char *text, const char *keys);
  // Find: rerun the search for ui_st query; the screen's rows
  void ui_find_run(void);
  void ui_find_set(const char *q);
