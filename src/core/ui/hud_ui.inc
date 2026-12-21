@@ -65,22 +65,38 @@ static void hud_palette(void)
 {
 	if (!hud_drawn())
 		return;
-	hc.bg = RGB565(5, 14, 26);
-	hc.panel = RGB565(10, 30, 50);
-	hc.band = RGB565(18, 50, 76);
-	hc.deep = RGB565(7, 22, 38);
-	hc.wall = RGB565(14, 96, 110);
-	hc.wall_dim = RGB565(3, 8, 16);
+	// bg, panel, band, deep, wall, wall_dim, prim, bright, dim, line, white, rx, tx, amber (the selection), rxd
+	static const uint8_t pal[6][15][3] = {
+		{ { 5, 14, 26 }, { 10, 30, 50 }, { 18, 50, 76 }, { 7, 22, 38 }, { 14, 96, 110 }, { 3, 8, 16 }, { 41, 216, 236 },
+		  { 125, 243, 255 }, { 74, 158, 178 }, { 22, 70, 90 }, { 232, 252, 255 }, { 76, 255, 138 }, { 255, 77, 94 },
+		  { 255, 164, 28 }, { 14, 52, 34 } },
+		// Amber: cockpit amber, cyan selection
+		{ { 16, 10, 2 }, { 36, 22, 6 }, { 60, 38, 10 }, { 26, 16, 4 }, { 110, 70, 14 }, { 10, 6, 1 }, { 255, 170, 40 },
+		  { 255, 214, 140 }, { 190, 130, 50 }, { 90, 56, 16 }, { 255, 240, 215 }, { 76, 255, 138 }, { 255, 77, 94 },
+		  { 41, 216, 236 }, { 14, 52, 34 } },
+		// Night Vision: greens, yellow selection; a call yellow-green to stand out from the green
+		{ { 2, 12, 4 }, { 6, 30, 10 }, { 12, 52, 18 }, { 4, 20, 7 }, { 30, 110, 40 }, { 1, 6, 2 }, { 90, 255, 110 },
+		  { 190, 255, 190 }, { 60, 170, 80 }, { 18, 70, 26 }, { 220, 255, 220 }, { 230, 255, 120 }, { 255, 90, 70 },
+		  { 255, 214, 60 }, { 40, 52, 10 } },
+		// Red Alert: red on black, orange selection; a call yellow, a transmission white (no green or red to lose)
+		{ { 14, 2, 3 }, { 34, 6, 8 }, { 58, 10, 14 }, { 24, 4, 5 }, { 120, 20, 26 }, { 8, 1, 1 }, { 255, 60, 60 },
+		  { 255, 150, 140 }, { 180, 60, 60 }, { 80, 18, 20 }, { 255, 220, 215 }, { 255, 210, 60 }, { 255, 255, 255 },
+		  { 255, 110, 60 }, { 58, 46, 8 } },
+		// Ice: white and pale blue, sky blue selection
+		{ { 6, 10, 16 }, { 18, 26, 38 }, { 30, 42, 60 }, { 12, 18, 28 }, { 90, 120, 150 }, { 4, 6, 10 }, { 200, 230, 255 },
+		  { 240, 250, 255 }, { 130, 160, 190 }, { 50, 70, 95 }, { 255, 255, 255 }, { 76, 255, 138 }, { 255, 77, 94 },
+		  { 120, 200, 255 }, { 14, 52, 34 } },
+		// Violet: purple, magenta selection
+		{ { 12, 4, 20 }, { 30, 10, 48 }, { 50, 18, 78 }, { 20, 7, 34 }, { 110, 40, 160 }, { 6, 2, 10 }, { 200, 110, 255 },
+		  { 235, 190, 255 }, { 150, 90, 190 }, { 70, 28, 100 }, { 250, 235, 255 }, { 76, 255, 138 }, { 255, 77, 94 },
+		  { 255, 80, 190 }, { 14, 52, 34 } },
+	};
+	unsigned st = ui_visual_style(), k = st >= UI_STYLE_HUD_AMBER && st <= UI_STYLE_HUD_VIOLET ? st - UI_STYLE_HUD_AMBER + 1 : 0;
+	static color_t *const dst[15] = { &hc.bg, &hc.panel, &hc.band, &hc.deep, &hc.wall, &hc.wall_dim, &hc.prim, &hc.bright, &hc.dim,
+			     &hc.line, &hc.white, &hc.rx, &hc.tx, &hc.amber, &hc.rxd };
+	for (int i = 0; i < 15; i++)
+		*dst[i] = RGB565(pal[k][i][0], pal[k][i][1], pal[k][i][2]);
 	hc.black = RGB565(0, 0, 0);
-	hc.prim = RGB565(41, 216, 236);
-	hc.bright = RGB565(125, 243, 255);
-	hc.dim = RGB565(74, 158, 178);
-	hc.line = RGB565(22, 70, 90);
-	hc.white = RGB565(232, 252, 255);
-	hc.rx = RGB565(76, 255, 138);
-	hc.tx = RGB565(255, 77, 94);
-	hc.amber = RGB565(255, 164, 28);
-	hc.rxd = RGB565(14, 52, 34);
 	hc.ink = hc.bg;
 	// the stock screens this interface falls back to, in the same colors
 	ui_col.bg = hc.bg;

@@ -1946,7 +1946,7 @@ index 879e44a..9f4cb70 100644
  	ui_dual_ref_t other;
  	if (!find_code(code & UI_DUAL_CODE, v->zone_index, &other))
 diff --git a/core/ui/ui_menus.c b/core/ui/ui_menus.c
-index 7b1c44e..5d45933 100644
+index 7b1c44e..c4be1fe 100644
 --- a/core/ui/ui_menus.c
 +++ b/core/ui/ui_menus.c
 @@ -1,5 +1,6 @@
@@ -2005,17 +2005,20 @@ index 7b1c44e..5d45933 100644
  	for (unsigned i = 0; i < RFOUNDRY_ABOUT_THIRD_PARTY_COUNT; i++) {
  		sb_chr(&b, '\n');
  		sb_str(&b, about_third[i][0]);
-@@ -6342,6 +6345,22 @@ static const tr_id_t n_backlight[] = { TRX(SET_VALUE_BACKLIGHT_5S_20S, "5s/20s")
+@@ -6342,6 +6345,25 @@ static const tr_id_t n_backlight[] = { TRX(SET_VALUE_BACKLIGHT_5S_20S, "5s/20s")
  };
  #if CONFIG_UI_COLOR
  static const int16_t v_theme[] = { 0, 1, 2 };
 +#if CONFIG_UI_BUBBLE
 +// Capsule+ Visual style: the HUD, then Capsule's Bubble colour schemes (bubble_ui.inc)
-+static const int16_t v_style[] = { UI_STYLE_HUD, UI_STYLE_CUSTOM, UI_STYLE_CUSTOM_TAN, UI_STYLE_CUSTOM_OLIVE,
++static const int16_t v_style[] = { UI_STYLE_HUD, UI_STYLE_HUD_AMBER, UI_STYLE_HUD_NIGHT, UI_STYLE_HUD_RED,
++	UI_STYLE_HUD_ICE, UI_STYLE_HUD_VIOLET, UI_STYLE_CUSTOM, UI_STYLE_CUSTOM_TAN, UI_STYLE_CUSTOM_OLIVE,
 +	UI_STYLE_CUSTOM_NAVY, UI_STYLE_CUSTOM_DARK, UI_STYLE_CUSTOM_PURPLE, UI_STYLE_CUSTOM_BLUE, UI_STYLE_CUSTOM_GRAY,
 +	UI_STYLE_CUSTOM_GREEN, UI_STYLE_CUSTOM_SKY, UI_STYLE_CUSTOM_RWB, UI_STYLE_CUSTOM_OU, UI_STYLE_CUSTOM_MATRIX,
 +	UI_STYLE_CUSTOM_REDLINE, UI_STYLE_CUSTOM_MONO, UI_STYLE_CUSTOM_DRIVE_DARK, UI_STYLE_CUSTOM_DRIVE_LIGHT };
-+static const tr_id_t n_style[] = { TRX(SET_VALUE_STYLE_HUD, "HUD"), TRX(SET_VALUE_STYLE_CUSTOM, "Charcoal"),
++static const tr_id_t n_style[] = { TRX(SET_VALUE_STYLE_HUD, "HUD"), TRX(SET_VALUE_STYLE_HUD_AMBER, "HUD Amber"),
++	TRX(SET_VALUE_STYLE_HUD_NIGHT, "HUD Night Vision"), TRX(SET_VALUE_STYLE_HUD_RED, "HUD Red Alert"),
++	TRX(SET_VALUE_STYLE_HUD_ICE, "HUD Ice"), TRX(SET_VALUE_STYLE_HUD_VIOLET, "HUD Violet"), TRX(SET_VALUE_STYLE_CUSTOM, "Charcoal"),
 +	TRX(SET_VALUE_STYLE_CUSTOM_TAN, "Tan"), TRX(SET_VALUE_STYLE_CUSTOM_OLIVE, "Olive"),
 +	TRX(SET_VALUE_STYLE_CUSTOM_NAVY, "Navy"), TRX(SET_VALUE_STYLE_CUSTOM_DARK, "Dark"),
 +	TRX(SET_VALUE_STYLE_CUSTOM_PURPLE, "Purple"), TRX(SET_VALUE_STYLE_CUSTOM_BLUE, "Blue"),
@@ -2028,7 +2031,7 @@ index 7b1c44e..5d45933 100644
  static const tr_id_t n_theme[] = { TRN(SET_VALUE_THEME_DARK, "Dark"), TRN(SET_VALUE_THEME_LIGHT, "Light"),
  	TRN(SET_VALUE_THEME_HIGH_CONTRAST, "High contrast") };
  static const int16_t v_accent[] = { UI_ACCENT_DEFAULT, UI_ACCENT_RED, UI_ACCENT_ORANGE, UI_ACCENT_YELLOW, UI_ACCENT_TEAL,
-@@ -6537,6 +6556,9 @@ static const set_item_t s_display[] = {
+@@ -6537,6 +6559,9 @@ static const set_item_t s_display[] = {
  	LIST(TRN(SET_LABEL_BACKLIGHT_DIM_OFF, "Backlight Dim/Off"), "timeout", UI_SET_BACKLIGHT_S, v_backlight,
  		n_backlight),
  #if CONFIG_UI_COLOR	// a radio whose only screen is monochrome has no colors to set: no rows for them
@@ -2038,7 +2041,7 @@ index 7b1c44e..5d45933 100644
  	LIST(TRN(SET_LABEL_THEME, "Theme"), "contrast", UI_SET_THEME, v_theme, n_theme),
  	LIST(TRN(SET_LABEL_HIGHLIGHT_COLOR, "Highlight color"), "accent", UI_SET_ACCENT, v_accent, n_accent),
  	TOGGLE(TRN(SET_LABEL_FILLED_STATUS_BAR, "Filled status bar"), "top line", UI_SET_STRIP),
-@@ -6979,6 +7001,9 @@ static const char *set_why_not(const set_item_t *s)
+@@ -6979,6 +7004,9 @@ static const char *set_why_not(const set_item_t *s)
  	case UI_SET_THEME:
  	case UI_SET_ACCENT:
  	case UI_SET_STRIP:
@@ -2048,7 +2051,7 @@ index 7b1c44e..5d45933 100644
  		return board.display != NULL && board.display->bpp == 1 ?
  			TR(SET_WHY_COLOR_SCREENS_ONLY, "Colors are for color screens") : NULL;
  	case UI_SET_MIC_GAIN:
-@@ -7705,6 +7730,12 @@ const ui_scr_def_t *const ui_scr[SCR_COUNT] = {
+@@ -7705,6 +7733,12 @@ const ui_scr_def_t *const ui_scr[SCR_COUNT] = {
  #endif
  #if CONFIG_GPS_SKY
  	[SCR_GPS] = &ui_gps_screen,
@@ -2248,7 +2251,7 @@ index 18e45e4..a8eb913 100644
  // Shared pieces for every screen. ui_draw_top draws the status strip (or the title row that carries the state pill)
  // and counts how often it ran, so tests can check every screen draws it (P2)
 diff --git a/core/ui/ui_svc.h b/core/ui/ui_svc.h
-index b08922a..e30f871 100644
+index b08922a..e66fc04 100644
 --- a/core/ui/ui_svc.h
 +++ b/core/ui/ui_svc.h
 @@ -15,6 +15,9 @@
@@ -2292,7 +2295,7 @@ index b08922a..e30f871 100644
  // One satellite for the GPS screen's sky plot and signal bars
  enum { UI_GNSS_GPS, UI_GNSS_GLONASS, UI_GNSS_GALILEO, UI_GNSS_BEIDOU, UI_GNSS_QZSS, UI_GNSS_COUNT };
  typedef struct {
-@@ -412,9 +439,16 @@ typedef enum {
+@@ -412,9 +439,18 @@ typedef enum {
  	// the emergency tone for an alert heard (dmr_emergency_settings_t.rx_tone, CONFIG_DMR_EMERGENCY)
  	UI_SET_SCAN_TONE,
  	UI_SET_EMERGENCY_TONE,
@@ -2304,7 +2307,9 @@ index b08922a..e30f871 100644
 +enum { UI_STYLE_HUD, UI_STYLE_CUSTOM, UI_STYLE_CUSTOM_TAN, UI_STYLE_CUSTOM_OLIVE, UI_STYLE_CUSTOM_NAVY, UI_STYLE_CUSTOM_DARK,
 +	UI_STYLE_CUSTOM_PURPLE, UI_STYLE_CUSTOM_BLUE, UI_STYLE_CUSTOM_GRAY, UI_STYLE_CUSTOM_GREEN, UI_STYLE_CUSTOM_SKY,
 +	UI_STYLE_CUSTOM_RWB, UI_STYLE_CUSTOM_OU, UI_STYLE_CUSTOM_MATRIX, UI_STYLE_CUSTOM_REDLINE, UI_STYLE_CUSTOM_MONO,
-+	UI_STYLE_CUSTOM_DRIVE_DARK, UI_STYLE_CUSTOM_DRIVE_LIGHT, UI_STYLE_COUNT };
++	UI_STYLE_CUSTOM_DRIVE_DARK, UI_STYLE_CUSTOM_DRIVE_LIGHT,
++	// the HUD in other colours (after the Bubble schemes, so a saved style keeps its meaning)
++	UI_STYLE_HUD_AMBER, UI_STYLE_HUD_NIGHT, UI_STYLE_HUD_RED, UI_STYLE_HUD_ICE, UI_STYLE_HUD_VIOLET, UI_STYLE_COUNT };
 +
  // UI_SET_ACCENT values: the theme's own highlight (blue), or one of seven. Color displays only
  enum {

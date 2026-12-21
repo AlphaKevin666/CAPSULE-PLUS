@@ -71,7 +71,7 @@ static void recent_dmr_identity(sbuf_t *b, const ui_recent_t *r)
 
 static bool custom_ui_enabled(void)
 {
-	return ui_style >= UI_STYLE_CUSTOM && ui_style_available();
+	return ui_style >= UI_STYLE_CUSTOM && ui_style <= UI_STYLE_CUSTOM_DRIVE_LIGHT && ui_style_available();
 }
 
 static struct { color_t bg, box, tan, ink, dim, line, sel, edit, heard, tag, tag_line, tag_ink, rx, rxink, tx, sel_line, box_line; } cu_p;
