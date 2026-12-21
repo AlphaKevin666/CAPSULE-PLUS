@@ -141,7 +141,7 @@ static __attribute__((noinline)) void hsm_single(const radio_view_t *v, const ui
 	color_t edge = tx ? hc.tx : rxing ? hc.rx : hc.amber;
 	hu_panel(x0, y0, ww, wh, 7, HU_TL | HU_BR, hc.panel, edge, 2);
 	int ix = x0 + 4, iw = ww - 8, cy = y0 + 8, nx = ix;
-	if (!v->vfo && v->channel_number) {
+	if (!v->vfo && v->channel_number && s->home_ch_number) {	// Settings > Display > Channel number on Home
 		sb_init(&b, opt, sizeof opt);
 		sb_str(&b, "CH");
 		sb_u32(&b, v->channel_number, 1);

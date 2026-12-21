@@ -43,7 +43,7 @@
 // Capsule's Home options that Capsule+ fixes: the power level on Home (H/M/L), the channel number
 #define CU_HOME_POWER		1
 #define CU_HOME_POWER_DUAL	0	// the dual watch panes carry no TX frequency or power in Capsule+
-#define CU_HOME_CH_NUMBER	1
+#define CU_HOME_CH_NUMBER	(ui_st.home_ch_number)	// Settings > Display > Channel number on Home
 
 static bool custom_ui_enabled(void)
 {

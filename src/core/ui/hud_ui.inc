@@ -965,7 +965,7 @@ static void hud_home_single(const radio_view_t *v, const ui_state_t *s)
 	hu_corner(x0, y0 + wh - 8, 1, -1, 22, edge);
 	int ix = x0 + 12, iw = ww - 27, cy = y0 + 15;
 	int nx = ix;
-	if (!v->vfo && v->channel_number) {
+	if (!v->vfo && v->channel_number && s->home_ch_number) {	// Settings > Display > Channel number on Home
 		sb_init(&b, opt, sizeof opt);
 		sb_str(&b, "CH ");
 		sb_u32(&b, v->channel_number, 1);
