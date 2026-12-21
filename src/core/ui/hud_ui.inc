@@ -2066,7 +2066,7 @@ static void hud_sattrack_draw(void)
 	y += 25;
 
 	// the sky plot
-	int ph = 124;
+	int ph = 112;	// leaves the frequency panel room for its three lines
 	hu_panel(x0, y, bw, ph, 9, HU_TL | HU_BR, hc.panel, hc.dim, 1);
 	if (hst.sky) {
 		gfx_fill(x0 + 8, y + 6, bw - 19, ph - 14, hc.deep);
@@ -2099,14 +2099,16 @@ static void hud_sattrack_draw(void)
 		up_hz = (uint32_t)((int64_t)sv.tracking.nominal_tx_hz + sv.tracking.tx_offset_hz);
 		dn_hz = (uint32_t)((int64_t)sv.tracking.nominal_rx_hz + sv.tracking.rx_offset_hz);
 	}
-	int ix = x0 + 10, tw = bw - 86;
-	hud_text(11, ix, y + 14, "UP", hc.dim, HL, 24);
+	// three lines spread over the panel's height: the uplink, the downlink, then the Doppler and tone at the bottom
+	// (the downlink sat too low and ran into the tone line on the radio)
+	int ix = x0 + 10, tw = bw - 86, uy = y + 12, ly = y + bh - 12, dy = (uy + ly) / 2 - 1;
+	hud_text(11, ix, uy, "UP", hc.dim, HL, 24);
 	hud_sat_mhz(t2, sizeof t2, up_hz);
-	int fw = hud_text(18, ix + 26, y + 14, up_hz ? t2 : "--", hc.white, HL, tw - 26);
+	int fw = hud_text(18, ix + 26, uy, up_hz ? t2 : "--", hc.white, HL, tw - 26);
 	(void)fw;
-	hud_text(11, ix, y + 37, "DN", hc.dim, HL, 24);
+	hud_text(11, ix, dy, "DN", hc.dim, HL, 24);
 	hud_sat_mhz(t2, sizeof t2, dn_hz);
-	hud_text(18, ix + 26, y + 37, dn_hz ? t2 : "--", hc.prim, HL, tw - 26);
+	hud_text(18, ix + 26, dy, dn_hz ? t2 : "--", hc.prim, HL, tw - 26);
 	int64_t dop = sv.tracking.rx_offset_hz;
 	sb_init(&b, t1, sizeof t1);
 	sb_str(&b, "DOP ");
@@ -2126,9 +2128,9 @@ static void hud_sattrack_draw(void)
 		sb_chr(&b, '.');
 		sb_u32(&b, pf.tx_tone_tenths % 10u, 1);
 	}
-	hud_text(11, ix, y + bh - 11, t1, tuned ? hc.amber : hc.dim, HL, tw);
+	hud_text(11, ix, ly, t1, tuned ? hc.amber : hc.dim, HL, bw - 22);	// under the state box too
 	// the radio's state, large: TX red, RX green, standing by while tuned
-	int sx = x0 + bw - 72, sy = y + 8, sw2 = 60, sh = bh - 18;
+	int sx = x0 + bw - 72, sy = y + 8, sw2 = 60, sh = ly - 9 - sy;	// ends above the Doppler line
 	if (tuned && v->state == RS_TX) {
 		hu_fill(sx, sy, sw2, sh, 6, HU_TL | HU_BR, hc.tx);
 		hud_text(24, sx + sw2 / 2, sy + sh / 2, "TX", hc.white, HC, sw2 - 8);
