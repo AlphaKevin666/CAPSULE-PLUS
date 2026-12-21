@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (c) 2026 Capsule+ (W5ADH)
+# Code addresses from a crash record or a stuck radio report, turned into function names and source lines: builds the
+# DM-32UV image at a release tag (the same compiler and sources give the same image) and runs addr2line on them.
+# Run by hand: Actions > Symbols > Run workflow, with the tag, its version and the addresses (hex, spaces between).
+name: Symbols
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Release tag, e.g. CapsulePlus_v1.3"
+        required: true
+      version:
+        description: "Its version, e.g. 1.3"
+        required: true
+      addrs:
+        description: "Addresses, hex, separated by spaces"
+        required: true
+
+jobs:
+  dm32:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    container:
+      image: ghcr.io/radiofoundry/rfoundry-csky-gcc14:20261011b
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.ref }}
+      - name: Build
+        run: |
+          git config --global --add safe.directory '*'
+          python3 tools/build.py --board dm32 --version "${{ github.event.inputs.version }}" --jobs 4
+      - name: Look up
+        env:
+          ADDRS: ${{ github.event.inputs.addrs }}
+        run: |
+          ELF=$(find build -name '*.elf' -path '*dm32*' | head -1)
+          [ -n "$ELF" ] || ELF=$(find build -name '*.elf' | head -1)
+          echo "elf: $ELF"
+          sha256sum dist/*.bin || true
+          for a in $ADDRS; do
+            echo "== $a"
+            csky-elf-addr2line -f -i -C -e "$ELF" "$a"
+          done
