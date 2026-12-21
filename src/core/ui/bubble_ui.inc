@@ -1278,7 +1278,7 @@ static __attribute__((noinline)) bool cu_home(const radio_view_t *v, const ui_st
 
 	int sq_y = my + mh - 16;
 	if (tx && !data) {
-		if (false)	// Capsule+: no transmit timer ring
+		if (s->tx_ring)	// Settings > Display > Transmit timer ring
 			cu_tx_ring(v, mx, my, mw, mh, 10);
 		cu_text_px(40, cx, my + 48, cu_tx_word(v), CU_TXC, CU_CENTER, inner);
 		cu_text(L->small, cx, my + 88, l1, CU_TAN, CU_CENTER, inner);

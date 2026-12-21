@@ -489,11 +489,37 @@ static int hu_level(int16_t dbm)
 	return n < 1 ? 1 : n > 20 ? 20 : n;
 }
 
-// The signal meter with its reading in the middle: the S unit and dBm, TX and the power level, or "--"
+static bool hud_ring_on;	// Settings > Display > Transmit timer ring (set by hud_strip, which every screen draws first)
+
+// The signal meter with its reading in the middle: the S unit and dBm, TX and the power level, or "--". With the
+// transmit timer ring on, while transmitting the ring runs down to the time-out and the middle shows the time left
 static void hu_signal(int cx, int cy, int r, int thick, bool tx, bool rx, int16_t dbm, const char *power, bool big)
 {
 	static char su[8], db[16];
 	sbuf_t b;
+	const radio_view_t *tv = ui_view();
+	if (tx && hud_ring_on && tv->state == RS_TX) {
+		uint32_t el = tv->tx_elapsed_ms / 1000u, tot = tv->tot_s;
+		uint32_t left = tot ? (el < tot ? tot - el : 0) : el;	// no time-out: the time on air counts up
+		int lit = tot ? (int)((left * 20u + tot - 1u) / tot) : 20;
+		hu_ring(cx, cy, r, thick, 20, lit, left <= 10u && tot ? hc.amber : hc.tx, big);
+		int in = 2 * (r - thick - (hud_small() ? 1 : 4));
+		sb_init(&b, su, sizeof su);
+		if (big)
+			sb_mmss(&b, left);
+		else if (left < 100u)	// a small meter: the seconds alone, or whole minutes
+			sb_u32(&b, left, 1);
+		else {
+			sb_u32(&b, left / 60u, 1);
+			sb_chr(&b, 'M');
+		}
+		hud_text(hs(14), cx, cy - (big ? 6 : 0), su, hc.tx, HC, in);
+		if (big)
+			hud_text(hs(11), cx, cy + 8, tot ? "LEFT" : "ON AIR", hc.dim, HC, in);
+		if (big)
+			hud_text(hs(11), cx, cy + r - 2, "TX TIMER", hc.dim, HC, 2 * r);
+		return;
+	}
 	hu_ring(cx, cy, r, thick, 20, tx ? 20 : rx ? hu_level(dbm) : 0, tx ? hc.tx : hc.rx, big);
 	int in = 2 * (r - thick - (hud_small() ? 1 : 4));
 	if (tx) {
@@ -530,6 +556,7 @@ static void hu_signal(int cx, int cy, int r, int thick, bool tx, bool rx, int16_
 
 static void hud_strip(const radio_view_t *v, const ui_state_t *s)
 {
+	hud_ring_on = s->tx_ring;
 #if CONFIG_UI_BUBBLE
 	if (BUB_ON()) {
 		bub_strip(v, s);
@@ -1568,10 +1595,11 @@ static void hud_sat_mhz(char *out, size_t n, uint32_t hz)
 
 static void hud_satsel_enter(void)
 {
-	if (!hst.scanned && ui_svc_satellite_count() > 0) {
-		ui_svc_satellite_scan(true);	// the next passes, worked out in the radio task
-		hst.scanned = true;
-	}
+	// Every time: the radio task rereads the store if it changed (orbit data sent over the cable since the last look;
+	// the count the screen asks for is the task's copy, read only then), and works out the next passes. Cheap when
+	// nothing changed and the passes are fresh
+	ui_svc_satellite_scan(true);
+	hst.scanned = true;
 	uint8_t n = ui_svc_satellite_count(), s = ui_svc_satellite_selected();
 	hst.sel = s < n ? s : 0;
 }
@@ -1610,6 +1638,13 @@ static void hud_satsel_draw(void)
 	static char t1[32], t2[32];
 	sbuf_t b;
 	uint8_t n = ui_svc_satellite_count();
+	if (n == 0) {	// waiting for orbit data: ask the radio task to look again every 3 s (a cable load shows here)
+		static uint32_t asked_ms;
+		if (hal_millis() - asked_ms >= 3000u) {
+			asked_ms = hal_millis();
+			ui_svc_satellite_scan(true);
+		}
+	}
 	gfx_clear(hc.bg);
 	hud_strip(v, s);
 	sb_init(&b, t1, sizeof t1);
@@ -2723,9 +2758,13 @@ static int hud_cmd_sat(char *s1, size_t n1, char *s2, size_t n2)
 	sbuf_t b;
 	radio_satellite_pass_t p;
 	satellite_record_brief_t rec;
-	if (!hst.scanned && ui_svc_satellite_count() > 0) {
+	// once, and while there is no orbit data again every 10 s: data sent over the cable shows without a restart
+	static uint32_t asked_ms;
+	uint32_t now = hal_millis();
+	if (!hst.scanned || (ui_svc_satellite_count() == 0 && now - asked_ms >= 10000u)) {
 		ui_svc_satellite_scan(true);
 		hst.scanned = true;
+		asked_ms = now;
 	}
 	if (ui_svc_satellite_pass(0, &p) && ui_svc_satellite_summary(p.record_index, &rec)) {
 		hud_upper(s1, n1, rec.name);
@@ -2900,7 +2939,8 @@ static int hud_icon_kind(const char *up)
 		{ "SETTING", HI_GEAR }, { "POSITION", HI_CROSS }, { "GPS", HI_CROSS }, { "LOCATION", HI_CROSS },
 		{ "TOOL", HI_SLIDERS }, { "QUICK", HI_SLIDERS }, { "RECENT", HI_CLOCK }, { "HEARD", HI_CLOCK },
 		{ "HISTORY", HI_CLOCK }, { "ABOUT", HI_INFO }, { "INFO", HI_INFO }, { "SAT", HI_SAT },
-		{ "LOG", HI_BOOK }, { "FAVOR", HI_STAR },
+		{ "LOG", HI_BOOK }, { "FAVOR", HI_STAR }, { "BUDD", HI_PERSON }, { "SCOPE", HI_SCAN },
+		{ "NEARBY", HI_CROSS }, { "REPEATER", HI_CROSS },
 	};
 	for (size_t i = 0; i < sizeof map / sizeof map[0]; i++) {
 		const char *w = map[i].word;

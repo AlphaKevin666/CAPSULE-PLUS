@@ -64679,7 +64679,7 @@ index ad379c3..f0197d0 100644
  		}
  	}
 diff --git a/core/ui/ui_menus.c b/core/ui/ui_menus.c
-index c4be1fe..91d52b3 100644
+index c4be1fe..4e5b664 100644
 --- a/core/ui/ui_menus.c
 +++ b/core/ui/ui_menus.c
 @@ -1,6 +1,7 @@
@@ -68570,7 +68570,7 @@ index c4be1fe..91d52b3 100644
  	ui_crash_t c;
  	if (!ui_svc_crash_get(&c)) {
  		sb_str(&b, TR(CRASH_BODY_NONE, "No crash recorded."));
-@@ -6076,229 +8507,1542 @@ static const ui_scr_def_t crash_to_screen = {
+@@ -6076,229 +8507,1550 @@ static const ui_scr_def_t crash_to_screen = {
  };
  #endif
  
@@ -68834,7 +68834,7 @@ index c4be1fe..91d52b3 100644
 +// Internal tool IDs stay independent of the shortcuts assigned to visible rows.
 +enum { T_SCAN, T_POSITION, T_HOTSPOT, T_USB_NET, T_SFR, T_ROAM, T_DIAG, T_APRS, T_BATTERY, T_ZONE_OFFER,
 +       T_ZONE_SCAN, T_RX_EXT, T_VFO_SCAN_LOW, T_VFO_SCAN_HIGH, T_TONE_SCAN, T_RSSI_GRAPH, T_MONITOR_SCAN, T_CW,
-+       T_SATELLITE, T_NXDN_CHMAP, T_SCOPE, T_COUNT };
++       T_SATELLITE, T_NXDN_CHMAP, T_SCOPE, T_NEARBY, T_COUNT };
 +
 +// Defined with the generic settings groups below; appended to Tools so every existing tool keeps its number
 +#if CONFIG_SCAN && CONFIG_UI_SETTINGS
@@ -68855,7 +68855,9 @@ index c4be1fe..91d52b3 100644
 +	if (i == T_SATELLITE)
 +		return CONFIG_SATELLITE_TLE;
 +	if (i == T_SCOPE)
-+		return CONFIG_BAND_SCOPE;
++		return true;	// Capsule+'s band scope (hud_ui.inc), on every radio
++	if (i == T_NEARBY)
++		return CONFIG_GPS && CONFIG_APRS_RX;
 +	if (i == T_HOTSPOT || i == T_USB_NET || i == T_SFR)
 +		return false;
 +	if (i == T_RSSI_GRAPH)
@@ -68913,10 +68915,16 @@ index c4be1fe..91d52b3 100644
 +}
 +
 +// The tool on list row `row`
++// Capsule+: Scan, then the satellite tracker, the band scope and nearby repeaters, then the rest in their order
 +static uint16_t tools_row(uint16_t row)
 +{
-+	for (uint16_t i = 0; i < T_COUNT; i++) {
-+		if (tool_shown(i) && row-- == 0)
++	static const uint8_t first[] = { T_SCAN, T_SATELLITE, T_SCOPE, T_NEARBY };
++	for (uint16_t k = 0; k < T_COUNT + sizeof first; k++) {
++		uint16_t i = k < sizeof first ? first[k] : (uint16_t)(k - sizeof first);
++		bool again = false;
++		for (uint16_t j = 0; k >= sizeof first && j < sizeof first; j++)
++			again = again || first[j] == i;
++		if (!again && tool_shown(i) && row-- == 0)
 +			return i;
 +	}
 +	return T_COUNT;
@@ -68945,9 +68953,8 @@ index c4be1fe..91d52b3 100644
 +#if UI_CHMAP
 +		[T_NXDN_CHMAP] = TRN(CHMAP_TITLE, "Trunk table"),
 +#endif
-+#if CONFIG_BAND_SCOPE
 +		[T_SCOPE] = TRN(SCOPE_TITLE, "Band scope"),
-+#endif
++		[T_NEARBY] = TRN(NEARBY_TITLE, "Nearby repeaters"),
 +	};
 +	uint16_t i = tools_row(row);
 +	if (i >= T_COUNT)
@@ -69106,8 +69113,9 @@ index c4be1fe..91d52b3 100644
 +#if CONFIG_SATELLITE_TLE
 +	case T_SATELLITE: ui_push(SCR_SATSEL, 0); break;	// Capsule+ Sat Select (hud_ui.inc)
 +#endif
-+#if CONFIG_BAND_SCOPE
-+	case T_SCOPE: ui_push(SCR_SCOPE, 0); break;
++	case T_SCOPE: ui_push(SCR_SCOPE, 0); break;	// Capsule+ band scope (hud_ui.inc)
++#if CONFIG_GPS && CONFIG_APRS_RX
++	case T_NEARBY: ui_push(SCR_NEARBY_REPEATERS, 0); break;
 +#endif
 +	default: break;
 +	}
@@ -70291,7 +70299,7 @@ index c4be1fe..91d52b3 100644
  
  // ======================= Settings by intent (information-architecture.md 6) =======================
  // CONFIG_UI_SETTINGS=n leaves the whole menu out (the settings keep their stored values; qdmr sets them)
-@@ -6306,7 +10050,8 @@ static const ui_scr_def_t tools_screen = {
+@@ -6306,7 +10058,8 @@ static const ui_scr_def_t tools_screen = {
  
  typedef enum { ST_TOGGLE, ST_LIST, ST_NUMBER, ST_ACTION } set_type_t;
  enum { SA_DIAG, SA_FIRMWARE, SA_CODEPLUG, SA_RESET, SA_MY_RADIO, SA_CRASH, SA_LANGUAGE, SA_HARDWARE, SA_FIXED_POS, SA_DATA_SERVICES,
@@ -70301,7 +70309,7 @@ index c4be1fe..91d52b3 100644
  
  typedef struct {
  	tr_id_t name;			// TRN; TR_NONE for a key's row (set_name)
-@@ -6344,7 +10089,6 @@ static const tr_id_t n_backlight[] = { TRX(SET_VALUE_BACKLIGHT_5S_20S, "5s/20s")
+@@ -6344,7 +10097,6 @@ static const tr_id_t n_backlight[] = { TRX(SET_VALUE_BACKLIGHT_5S_20S, "5s/20s")
  	TRN(SET_VALUE_BACKLIGHT_1M_DIM, "1m/dim"), TRN(SET_VALUE_BACKLIGHT_2M_DIM, "2m/dim"), TRN(VALUE_NEVER, "Never")
  };
  #if CONFIG_UI_COLOR
@@ -70309,7 +70317,7 @@ index c4be1fe..91d52b3 100644
  #if CONFIG_UI_BUBBLE
  // Capsule+ Visual style: the HUD, then Capsule's Bubble colour schemes (bubble_ui.inc)
  static const int16_t v_style[] = { UI_STYLE_HUD, UI_STYLE_HUD_AMBER, UI_STYLE_HUD_NIGHT, UI_STYLE_HUD_RED,
-@@ -6364,8 +10108,70 @@ static const tr_id_t n_style[] = { TRX(SET_VALUE_STYLE_HUD, "HUD"), TRX(SET_VALU
+@@ -6364,8 +10116,70 @@ static const tr_id_t n_style[] = { TRX(SET_VALUE_STYLE_HUD, "HUD"), TRX(SET_VALU
  	TRX(SET_VALUE_STYLE_CUSTOM_REDLINE, "Redline"), TRX(SET_VALUE_STYLE_CUSTOM_MONO, "Mono"),
  	TRX(SET_VALUE_STYLE_DRIVE_DARK, "Drive Night"), TRX(SET_VALUE_STYLE_DRIVE_LIGHT, "Drive Day") };
  #endif
@@ -70382,7 +70390,7 @@ index c4be1fe..91d52b3 100644
  static const int16_t v_accent[] = { UI_ACCENT_DEFAULT, UI_ACCENT_RED, UI_ACCENT_ORANGE, UI_ACCENT_YELLOW, UI_ACCENT_TEAL,
  				     UI_ACCENT_BLUE, UI_ACCENT_PURPLE, UI_ACCENT_PINK };
  static const tr_id_t n_accent[] = { TRN(VALUE_DEFAULT, "Default"), TRN(SET_VALUE_ACCENT_RED, "Red"),
-@@ -6379,9 +10185,17 @@ static const tr_id_t n_tot[] = { TRN(VALUE_OFF, "Off"), TRX(VALUE_30_S, "30 s"),
+@@ -6379,9 +10193,17 @@ static const tr_id_t n_tot[] = { TRN(VALUE_OFF, "Off"), TRX(VALUE_30_S, "30 s"),
  static const int16_t v_lock[] = { 0, 30, 60, 300 };
  static const tr_id_t n_lock[] = { TRN(VALUE_OFF, "Off"), TRX(VALUE_30_S, "30 s"), TRN(VALUE_1_MIN, "1 min"),
  	TRN(VALUE_5_MIN, "5 min") };
@@ -70402,7 +70410,7 @@ index c4be1fe..91d52b3 100644
  static const int16_t v_possend[] = { 0, 60, 300, 900 };
  #if CONFIG_POSITION
  // position_pref_t: where our position comes from. A computer's NMEA only where something takes it in
-@@ -6414,6 +10228,13 @@ static const int16_t v_keyfn_press[] = { KEYFN_DEFAULT, KEYFN_NONE, KEYFN_MONITO
+@@ -6414,6 +10236,13 @@ static const int16_t v_keyfn_press[] = { KEYFN_DEFAULT, KEYFN_NONE, KEYFN_MONITO
  #if CONFIG_DUAL_WATCH
  					 KEYFN_AB, KEYFN_DUAL_WATCH,
  #endif
@@ -70416,7 +70424,7 @@ index c4be1fe..91d52b3 100644
  };
  static const tr_id_t n_keyfn_press[] = { TRN(VALUE_DEFAULT, "Default"), TRN(KEYFN_VALUE_NOTHING, "Nothing"),
  	TRN(KEYFN_VALUE_MONITOR, "Monitor"), TRN(KEYFN_VALUE_TALK_TARGET, "Talk target"),
-@@ -6435,6 +10256,14 @@ static const tr_id_t n_keyfn_press[] = { TRN(VALUE_DEFAULT, "Default"), TRN(KEYF
+@@ -6435,6 +10264,14 @@ static const tr_id_t n_keyfn_press[] = { TRN(VALUE_DEFAULT, "Default"), TRN(KEYF
  #if CONFIG_DUAL_WATCH
  					     TRX(KEYFN_VALUE_A_B, "A/B"), TRN(WORD_DUAL_WATCH, "Dual watch"),
  #endif
@@ -70431,7 +70439,7 @@ index c4be1fe..91d52b3 100644
  };
  static const int16_t v_keyfn_hold[] = { KEYFN_DEFAULT, KEYFN_NONE, KEYFN_TALK_TARGET, KEYFN_POWER, KEYFN_ZONE_UP,
  					KEYFN_ZONE_DOWN, KEYFN_SCAN,
-@@ -6451,6 +10280,13 @@ static const int16_t v_keyfn_hold[] = { KEYFN_DEFAULT, KEYFN_NONE, KEYFN_TALK_TA
+@@ -6451,6 +10288,13 @@ static const int16_t v_keyfn_hold[] = { KEYFN_DEFAULT, KEYFN_NONE, KEYFN_TALK_TA
  #if CONFIG_DUAL_WATCH
  					KEYFN_AB, KEYFN_DUAL_WATCH,
  #endif
@@ -70445,7 +70453,7 @@ index c4be1fe..91d52b3 100644
  };
  static const tr_id_t n_keyfn_hold[] = { TRN(VALUE_DEFAULT, "Default"), TRN(KEYFN_VALUE_NOTHING, "Nothing"),
  	TRN(KEYFN_VALUE_TALK_TARGET, "Talk target"), TRN(KEYFN_VALUE_POWER_LEVEL, "Power level"),
-@@ -6471,6 +10307,14 @@ static const tr_id_t n_keyfn_hold[] = { TRN(VALUE_DEFAULT, "Default"), TRN(KEYFN
+@@ -6471,6 +10315,14 @@ static const tr_id_t n_keyfn_hold[] = { TRN(VALUE_DEFAULT, "Default"), TRN(KEYFN
  #if CONFIG_DUAL_WATCH
  					    TRX(KEYFN_VALUE_A_B, "A/B"), TRN(WORD_DUAL_WATCH, "Dual watch"),
  #endif
@@ -70460,7 +70468,7 @@ index c4be1fe..91d52b3 100644
  };
  #endif
  static const int16_t v_updown[] = { 0, 1, 2 };
-@@ -6537,6 +10381,41 @@ static const tr_id_t n_ptype[] = { TRN(VALUE_OFF, "Off"), TRX(VALUE_MOTOROLA, "M
+@@ -6537,6 +10389,41 @@ static const tr_id_t n_ptype[] = { TRN(VALUE_OFF, "Off"), TRX(VALUE_MOTOROLA, "M
  #define LIST(nm, syn_, sid, v, nms) { nm, syn_, ST_LIST, sid, sizeof v / sizeof v[0], { .values = v, .names = nms } }
  #define ACTION(nm, syn_, a) { nm, syn_, ST_ACTION, a, 0, { { 0, 0, 0, NULL } } }
  
@@ -70502,7 +70510,7 @@ index c4be1fe..91d52b3 100644
  static const set_item_t s_sound[] = {
  	NUMBER(TRN(TITLE_VOLUME, "Volume"), "speaker loudness", UI_SET_VOLUME, 0, RADIO_VOLUME_MAX, 1, NULL),
  	TOGGLE(TRN(SET_LABEL_KEY_TONES, "Key tones"), "beep", UI_SET_KEY_TONES),
-@@ -6549,11 +10428,40 @@ static const set_item_t s_sound[] = {
+@@ -6549,11 +10436,40 @@ static const set_item_t s_sound[] = {
  	TOGGLE(TRN(SET_LABEL_SCAN_STOP_TONE, "Scan stop tone"), NULL, UI_SET_SCAN_TONE),
  	TOGGLE(TRN(SET_LABEL_EMERGENCY_TONE, "Emergency tone"), "alarm", UI_SET_EMERGENCY_TONE),
  	TOGGLE(TRN(SET_LABEL_VOICE_PROMPTS, "Voice prompts"), "speech", UI_SET_VOICE_PROMPTS),
@@ -70544,7 +70552,7 @@ index c4be1fe..91d52b3 100644
  static const set_item_t s_display[] = {
  	NUMBER(TRN(SET_LABEL_BRIGHTNESS, "Brightness"), "backlight", UI_SET_BRIGHTNESS, 10, 100, 10, "%"),
  	LIST(TRN(SET_LABEL_BACKLIGHT_DIM_OFF, "Backlight Dim/Off"), "timeout", UI_SET_BACKLIGHT_S, v_backlight,
-@@ -6571,11 +10479,45 @@ static const set_item_t s_display[] = {
+@@ -6571,11 +10487,45 @@ static const set_item_t s_display[] = {
  #if CONFIG_DMR
  	TOGGLE(TRN(SET_LABEL_TG_NAME_FIRST, "Talkgroup name first"), "talk line label TG number Home",
  		UI_SET_LABEL_FIRST),
@@ -70590,7 +70598,7 @@ index c4be1fe..91d52b3 100644
  static const set_item_t s_talk[] = {
  	NUMBER(TRN(SET_LABEL_REPLY_WINDOW, "Reply window"), NULL, UI_SET_REPLY_S, 0, 30, 1, " s"),
  	LIST(TRN(SET_LABEL_TX_TIMEOUT, "TX timeout"), "TOT", UI_SET_TOT_S, v_tot, n_tot),
-@@ -6607,11 +10549,27 @@ static const set_item_t s_talk[] = {
+@@ -6607,11 +10557,27 @@ static const set_item_t s_talk[] = {
  	LIST(TRN(SET_LABEL_SFR_CW_ID, "SFR CW ID"), "single frequency repeater morse callsign identify",
  		UI_SET_SFR_CWID, v_sfrcwid, n_sfrcwid),
  #endif
@@ -70620,7 +70628,7 @@ index c4be1fe..91d52b3 100644
  };
  // The key lock's rules: when it locks by itself and what still works while locked
  static const set_item_t s_lock[] = {
-@@ -6619,6 +10577,16 @@ static const set_item_t s_lock[] = {
+@@ -6619,6 +10585,16 @@ static const set_item_t s_lock[] = {
  	TOGGLE(TRN(SET_LABEL_PTT_WHEN_LOCKED, "PTT when locked"), NULL, UI_SET_PTT_LOCKED),
  	TOGGLE(TRN(SET_LABEL_KNOB_WHEN_LOCKED, "Knob when locked"), "volume knob key lock", UI_SET_KNOB_WHEN_LOCKED),
  };
@@ -70637,7 +70645,7 @@ index c4be1fe..91d52b3 100644
  static const set_item_t s_location[] = {
  	TOGGLE(TRX(WORD_GPS, "GPS"), NULL, UI_SET_GPS),
  	LIST(TRN(SET_LABEL_POSITION_FORMAT, "Position format"), NULL, UI_SET_POS_FORMAT, v_posfmt, n_posfmt),
-@@ -6632,6 +10600,18 @@ static const set_item_t s_location[] = {
+@@ -6632,6 +10608,18 @@ static const set_item_t s_location[] = {
  	ACTION(TRN(SET_LABEL_FIXED_POSITION, "Fixed position"), "latitude longitude coordinates", SA_FIXED_POS),
  	TOGGLE(TRN(SET_LABEL_SEND_IN_DMR_CALLS, "Send in DMR calls"), "GPS info position location talker",
  		UI_SET_POS_DMR_CALLS),
@@ -70656,7 +70664,7 @@ index c4be1fe..91d52b3 100644
  #endif
  };
  static const set_item_t s_connections[] = {
-@@ -6714,14 +10694,29 @@ static const set_item_t s_keys[] = {
+@@ -6714,14 +10702,29 @@ static const set_item_t s_keys[] = {
  #endif
  };
  static const set_item_t s_my_radio[] = {
@@ -70687,7 +70695,7 @@ index c4be1fe..91d52b3 100644
  #if CONFIG_BACKLIGHT_TEST
  	// Beside Diagnostics, so it moves the rows below it down one: the flows that reach them count the presses
  	// (tests/host/uiFlowTest.c ADV_BELOW_DIAG). Not ideal; rows found by name instead of position would end that
-@@ -6735,6 +10730,10 @@ static const set_item_t s_advanced[] = {
+@@ -6735,6 +10738,10 @@ static const set_item_t s_advanced[] = {
  #if CONFIG_RX_EXT
  	TOGGLE(TRN(SET_LABEL_RX_PAST_BANDS, "RX past bands"), "extended out of band receive range", UI_SET_RX_EXT),
  #endif
@@ -70698,7 +70706,7 @@ index c4be1fe..91d52b3 100644
  #if CONFIG_REF_TRIM
  	NUMBER(TRN(SET_ROW_FREQ_TRIM, "Freq trim"), "frequency offset reference oscillator calibration ppm",
  		UI_SET_REF_TRIM, -REF_TRIM_MAX_PPB,
-@@ -6758,10 +10757,16 @@ static const set_group_t groups[] = {
+@@ -6758,10 +10765,16 @@ static const set_group_t groups[] = {
  	GROUP(TRN(SET_ROW_KEYS, "Keys"), s_keys), GROUP(TRN(WORD_KEY_LOCK, "Key lock"), s_lock),
  	GROUP_T(TRN(SET_ROW_MY_RADIO, "My radio"), TRN(SET_TITLE_MY_RADIO, "My Radio"), s_my_radio),
  		GROUP(TRN(SET_ROW_ADVANCED, "Advanced"), s_advanced),
@@ -70716,7 +70724,7 @@ index c4be1fe..91d52b3 100644
  tr_id_t ui_set_group_name(uint8_t g) { return g < GROUPS ? groups[g].name : TR_NONE; }
  
  #if RFOUNDRY_HWOPTS
-@@ -6786,6 +10791,12 @@ static bool set_hidden(const set_item_t *s)
+@@ -6786,6 +10799,12 @@ static bool set_hidden(const set_item_t *s)
  	if (s->type == ST_ACTION && s->id == SA_HARDWARE)
  		return hwopt_visible() == 0;	// none, or every one detected
  #endif
@@ -70729,7 +70737,7 @@ index c4be1fe..91d52b3 100644
  #if CONFIG_KEY_ASSIGN
  	if (s->type != ST_ACTION && s->id >= UI_SET_KEY_FIRST && s->id <= UI_SET_KEY_LAST) {
  		key_labels();
-@@ -6838,6 +10849,10 @@ static const char *set_name(const set_item_t *s, bool english)
+@@ -6838,6 +10857,10 @@ static const char *set_name(const set_item_t *s, bool english)
  #if CONFIG_KEY_ASSIGN
  	if (s->name == TR_NONE)
  		return key_label[s->id - UI_SET_KEY_FIRST];
@@ -70740,7 +70748,7 @@ index c4be1fe..91d52b3 100644
  #endif
  	return english ? tr_en(s->name) : tr(s->name);
  }
-@@ -6857,7 +10872,8 @@ void ui_open_setting(uint8_t g, uint8_t i)
+@@ -6857,7 +10880,8 @@ void ui_open_setting(uint8_t g, uint8_t i)
  	ui_frame()->focus = i;
  }
  
@@ -70750,7 +70758,7 @@ index c4be1fe..91d52b3 100644
  
  static void settings_item(uint16_t i, ui_item_t *it)
  {
-@@ -6891,12 +10907,39 @@ static const set_item_t *set_item_at(uint16_t i)
+@@ -6891,12 +10915,39 @@ static const set_item_t *set_item_at(uint16_t i)
  
  #if CONFIG_KEY_ASSIGN
  // A home key left at Default (P1, P2: board.home_keys) does on Home what its arrow does there: the zone. Say that
@@ -70793,7 +70801,7 @@ index c4be1fe..91d52b3 100644
  		return NULL;
  	uint8_t bit = board.home_keys[k / 2u - board.side_key_count];
  	for (uint8_t i = 0; i < board.keymap_len; i++) {
-@@ -6921,6 +10964,12 @@ static void set_value_text(const set_item_t *s, int32_t v, char *out, size_t len
+@@ -6921,6 +10972,12 @@ static void set_value_text(const set_item_t *s, int32_t v, char *out, size_t len
  		sb_str(&b, v ? TR(VALUE_ON, "On") : TR(VALUE_OFF, "Off"));
  		break;
  	case ST_LIST:
@@ -70806,7 +70814,7 @@ index c4be1fe..91d52b3 100644
  #if CONFIG_KEY_ASSIGN
  		{
  			const char *home = home_key_default(s->id, v);
-@@ -6963,23 +11012,137 @@ static bool vocoder_has(uint32_t opt)
+@@ -6963,23 +11020,137 @@ static bool vocoder_has(uint32_t opt)
  	return board.vocoder != NULL && board.vocoder->options != NULL && (board.vocoder->options() & opt) != 0;
  }
  
@@ -70946,7 +70954,7 @@ index c4be1fe..91d52b3 100644
  	case UI_SET_CALL_END_TONE:
  		return CONFIG_DMR && CONFIG_BEEP ? NULL : CONFIG_BEEP ?
  			TR(WHY_DMR_NOT_IN_BUILD, "DMR: not in this build") :
-@@ -6991,6 +11154,9 @@ static const char *set_why_not(const set_item_t *s)
+@@ -6991,6 +11162,9 @@ static const char *set_why_not(const set_item_t *s)
  	case UI_SET_SCAN_TONE:
  		return !CONFIG_BEEP ? TR(WHY_TONES_NOT_IN_BUILD, "Tones: not in this build") : feats() & UI_FEAT_SCAN ?
  			NULL : TR(WHY_SCAN_NOT_IN_BUILD, "Scan: not in this build");
@@ -70956,7 +70964,7 @@ index c4be1fe..91d52b3 100644
  	case UI_SET_EMERGENCY_TONE:
  		return !CONFIG_BEEP ? TR(WHY_TONES_NOT_IN_BUILD, "Tones: not in this build") :
  			feats() & UI_FEAT_EMERGENCY ? NULL :
-@@ -7003,12 +11169,22 @@ static const char *set_why_not(const set_item_t *s)
+@@ -7003,12 +11177,22 @@ static const char *set_why_not(const set_item_t *s)
  			TR(SET_WHY_NO_VIBRATION_MOTOR, "This radio has no vibration motor");
  	case UI_SET_THEME:
  	case UI_SET_ACCENT:
@@ -70983,7 +70991,7 @@ index c4be1fe..91d52b3 100644
  	case UI_SET_MIC_GAIN:
  		if (!mic_gain_available())
  			return TR(WHY_MIC_GAIN_NOT_IN_BUILD, "Mic gain: not in this build");
-@@ -7031,6 +11207,10 @@ static const char *set_why_not(const set_item_t *s)
+@@ -7031,6 +11215,10 @@ static const char *set_why_not(const set_item_t *s)
  	case UI_SET_PRIVACY_KEY:
  		if (!(feats() & UI_FEAT_PRIVACY))
  			return TR(WHY_PRIVACY_NOT_IN_BUILD, "Privacy: not in this build");
@@ -70994,7 +71002,7 @@ index c4be1fe..91d52b3 100644
  		return s->id == UI_SET_PRIVACY_KEY && ui_svc_setting_get(UI_SET_PRIVACY_TYPE) == 0 ?
  			TR(SET_WHY_PICK_KEY_TYPE_FIRST, "Pick a key type first") : NULL;
  	case UI_SET_GPS:
-@@ -7053,7 +11233,10 @@ static void set_range(const set_item_t *s, int32_t *lo, int32_t *hi)
+@@ -7053,7 +11241,10 @@ static void set_range(const set_item_t *s, int32_t *lo, int32_t *hi)
  		*lo = 0;
  		*hi = 65535;
  	}
@@ -71006,7 +71014,7 @@ index c4be1fe..91d52b3 100644
  }
  
  static void group_item(uint16_t i, ui_item_t *it)
-@@ -7069,6 +11252,16 @@ static void group_item(uint16_t i, ui_item_t *it)
+@@ -7069,6 +11260,16 @@ static void group_item(uint16_t i, ui_item_t *it)
  		str_copy(it->value, sizeof it->value, lang_name(lang_current()));
  	if (s->id == UI_SET_PRIVACY_KEY && s->type == ST_NUMBER && !edit && ui_svc_setting_get(UI_SET_PRIVACY_TYPE) == 0)
  		strcpy(it->value, "-");
@@ -71023,7 +71031,7 @@ index c4be1fe..91d52b3 100644
  	if (s->id == UI_SET_MIC_GAIN && !edit && mic_agc_on())
  		strcpy(it->value, "AGC");
  	if (edit)
-@@ -7136,17 +11329,41 @@ static void group_select(uint16_t i, bool hold)
+@@ -7136,17 +11337,41 @@ static void group_select(uint16_t i, bool hold)
  		break;
  	case ST_ACTION:
  		switch (s->id) {
@@ -71071,7 +71079,7 @@ index c4be1fe..91d52b3 100644
  #if DATA_IDS
  		case SA_DATA_SERVICES: ui_push(SCR_DATA_SERVICES, 0); break;
  #if CONFIG_BACKLIGHT_TEST
-@@ -7161,6 +11378,11 @@ static void group_select(uint16_t i, bool hold)
+@@ -7161,6 +11386,11 @@ static void group_select(uint16_t i, bool hold)
  #endif
  #if CONFIG_POSITION
  		case SA_FIXED_POS: ui_push(SCR_FIXED_POS, 0); break;
@@ -71083,7 +71091,7 @@ index c4be1fe..91d52b3 100644
  #endif
  		default: break;
  		}
-@@ -7472,7 +11694,7 @@ static void picker_enter(void)
+@@ -7472,7 +11702,7 @@ static void picker_enter(void)
  	// Recent talkgroups
  	for (uint8_t i = 0; i < ui_recent_count(); i++) {
  		const ui_recent_t *r = ui_recent_get(i);
@@ -71092,7 +71100,7 @@ index c4be1fe..91d52b3 100644
  			memset(&t, 0, sizeof t);
  			t.id = r->dst;
  			t.group = true;
-@@ -7485,7 +11707,7 @@ static void picker_enter(void)
+@@ -7485,7 +11715,7 @@ static void picker_enter(void)
  #endif
  }
  
@@ -71101,7 +71109,7 @@ index c4be1fe..91d52b3 100644
  #define PICK_CONTACTS	(CONFIG_DMR ? 1u : 0u)
  
  static uint16_t picker_count(void) { return (uint16_t)(n_picks + 1u + PICK_CONTACTS); }
-@@ -7493,7 +11715,7 @@ static uint16_t picker_count(void) { return (uint16_t)(n_picks + 1u + PICK_CONTA
+@@ -7493,7 +11723,7 @@ static uint16_t picker_count(void) { return (uint16_t)(n_picks + 1u + PICK_CONTA
  static void picker_item(uint16_t i, ui_item_t *it)
  {
  	if (i >= n_picks) {
@@ -71110,7 +71118,7 @@ index c4be1fe..91d52b3 100644
  			TR(PICKER_ROW_SELECT_CONTACT, "Select contact..."));
  		return;
  	}
-@@ -7520,8 +11742,9 @@ static void picker_select(uint16_t i, bool hold)
+@@ -7520,8 +11750,9 @@ static void picker_select(uint16_t i, bool hold)
  		return;
  	}
  	if (i == n_picks) {
@@ -71122,7 +71130,7 @@ index c4be1fe..91d52b3 100644
  		return;
  	}
  	ui_talk(&picks[i].t, hold);
-@@ -7538,20 +11761,85 @@ static const char *picker_title(void)
+@@ -7538,20 +11769,85 @@ static const char *picker_title(void)
  	return ui_view()->ch.name;
  }
  
@@ -71209,7 +71217,7 @@ index c4be1fe..91d52b3 100644
  	static const tr_id_t names[] = { TRN(SCAN_ROW_SKIP_FOR_NOW, "Skip channel for now"),
  		TRN(SCAN_ROW_STAY_HERE, "Stay here"), TRN(SCAN_ROW_ALWAYS_SKIP, "Always skip") };
  	str_copy(it->label, sizeof it->label, tr(names[i]));
-@@ -7560,12 +11848,69 @@ static void scan_item(uint16_t i, ui_item_t *it)
+@@ -7560,12 +11856,69 @@ static void scan_item(uint16_t i, ui_item_t *it)
  		it->flags |= UI_ITEM_DIM;
  }
  
@@ -71281,7 +71289,7 @@ index c4be1fe..91d52b3 100644
  			TR(SCAN_TOAST_NOTHING_TO_SKIP, "Nothing to skip yet"));
  	} else if (i == 1) {
  		ui_svc_scan(false);
-@@ -7579,8 +11924,7 @@ static void scan_select(uint16_t i, bool hold)
+@@ -7579,8 +11932,7 @@ static void scan_select(uint16_t i, bool hold)
  
  static const ui_scr_def_t scan_screen = {
  	.name = "scan", .flags = SF_LIST | SF_NUMBERED | SF_FIELD, .prefix = TRN(WORD_SCAN, "Scan"),
@@ -71291,7 +71299,7 @@ index c4be1fe..91d52b3 100644
  };
  
  // ======================= Screens with their own drawing =======================
-@@ -7591,9 +11935,11 @@ static const ui_scr_def_t home_screen = {
+@@ -7591,9 +11943,11 @@ static const ui_scr_def_t home_screen = {
  static const ui_scr_def_t quick_screen = {
  	.name = "quick", .flags = SF_FIELD, .key = ui_quick_key, .draw = ui_quick_draw, .enter = ui_quick_enter,
  };
@@ -71303,7 +71311,7 @@ index c4be1fe..91d52b3 100644
  static const ui_scr_def_t volume_screen = {
  	.name = "volume", .flags = SF_FIELD, .key = ui_volume_key, .draw = ui_volume_draw,
  };
-@@ -7682,23 +12028,173 @@ static const ui_scr_def_t cpf_screen = {
+@@ -7682,23 +12036,173 @@ static const ui_scr_def_t cpf_screen = {
  	.count = cpf_count, .item = cpf_item, .select = cpf_select, .body = cpf_body,
  };
  
@@ -71481,7 +71489,7 @@ index c4be1fe..91d52b3 100644
  	[SCR_CP_FOREIGN] = &cpf_screen,
  #if DATA_IDS
  	[SCR_DATA_SERVICES] = &ds_screen,
-@@ -7733,6 +12229,27 @@ const ui_scr_def_t *const ui_scr[SCR_COUNT] = {
+@@ -7733,6 +12237,27 @@ const ui_scr_def_t *const ui_scr[SCR_COUNT] = {
  #endif
  #if CONFIG_GPS_SKY
  	[SCR_GPS] = &ui_gps_screen,
