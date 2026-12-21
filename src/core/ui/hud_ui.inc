@@ -61,8 +61,21 @@ static bool hud_drawn(void)
 static bool bub_home(const radio_view_t *v, const ui_state_t *s);
 #endif
 
+// The 16-colour screen (the DM-32UV): after each clear the HUD's own colours take their entries before the text's
+// soft edges can, so a selection stays amber; the edges then take the nearest of these
+static void hud_reserve(void)
+{
+	if (!hud_drawn())
+		return;
+	const color_t keep[] = { hc.panel, hc.prim, hc.white, hc.amber, hc.dim, hc.line, hc.rx, hc.tx, hc.deep, hc.band,
+				 hc.bright, hc.black, hc.wall };
+	for (unsigned i = 0; i < sizeof keep / sizeof keep[0]; i++)
+		gfx_reserve(keep[i]);
+}
+
 static void hud_palette(void)
 {
+	gfx_clear_hook = hud_reserve;
 	if (!hud_drawn())
 		return;
 	// bg, panel, band, deep, wall, wall_dim, prim, bright, dim, line, white, rx, tx, amber (the selection), rxd

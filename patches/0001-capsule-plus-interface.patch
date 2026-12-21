@@ -1617,21 +1617,41 @@ index 7253ac4..6c086db 100644
  
  // Pages: settings_t is stored as records of SETTINGS_PAGE_BYTES each (settings-store.md 2.1). Only the pages its size
 diff --git a/core/ui/gfx.c b/core/ui/gfx.c
-index 428e7ba..a89647d 100644
+index 428e7ba..af71a3d 100644
 --- a/core/ui/gfx.c
 +++ b/core/ui/gfx.c
-@@ -517,6 +517,10 @@ static int text_w(const font_t *f, const char *s)
+@@ -286,6 +286,8 @@ void gfx_clear(color_t c)
+ 	if (bpp == 4) {		// nothing drawn before is left: the palette starts over with c
+ 		pal_reset(c);
+ 		memset(fb_words, 0, (size_t)stride * (size_t)height);
++		if (gfx_clear_hook != NULL)
++			gfx_clear_hook();	// Capsule+: the interface's own colours take their entries first
+ 		return;
+ 	}
+ #endif
+@@ -517,6 +519,21 @@ static int text_w(const font_t *f, const char *s)
  }
  #endif
  
 +// A style's own lettering for the cells gfx_text draws (Capsule+'s Bubble look): it gets the cell and returns true when
 +// it drew the glyph. Cell widths stay the font's, so every fit and wrap calculation is unchanged
 +bool (*gfx_cell_hook)(const font_t *f, int x, int y, uint8_t c, color_t fg);
++void (*gfx_clear_hook)(void);
++
++void gfx_reserve(color_t c)
++{
++#if GFX_INDEXED
++	if (bpp == 4)
++		(void)pal_index(c);
++#else
++	(void)c;
++#endif
++}
 +
  static int text(const font_t *f, int x, int y, const char *s, color_t fg, bool opaque, color_t bg)
  {
  	char first[ALT_TEXT_MAX];
-@@ -544,6 +548,11 @@ static int text(const font_t *f, int x, int y, const char *s, color_t fg, bool o
+@@ -544,6 +561,11 @@ static int text(const font_t *f, int x, int y, const char *s, color_t fg, bool o
  		}
  		if (opaque)
  			gfx_fill(x, y, adv, f->h, bg);
@@ -1643,7 +1663,7 @@ index 428e7ba..a89647d 100644
  		const uint8_t *g;
  		int top = 0, rows = 0;
  		if (cp > 0xFF) {
-@@ -603,6 +612,8 @@ static int text(const font_t *f, int x, int y, const char *s, color_t fg, bool o
+@@ -603,6 +625,8 @@ static int text(const font_t *f, int x, int y, const char *s, color_t fg, bool o
  			continue;
  		if (opaque)
  			gfx_fill(x, y, f->w, f->h, bg);
@@ -1653,15 +1673,20 @@ index 428e7ba..a89647d 100644
  		const uint8_t *g = font_glyph(f, (uint8_t)*s, &top, &rows);
  		if (g == NULL) {
 diff --git a/core/ui/gfx.h b/core/ui/gfx.h
-index 57e995a..64496ad 100644
+index 57e995a..00d3d78 100644
 --- a/core/ui/gfx.h
 +++ b/core/ui/gfx.h
-@@ -132,4 +132,7 @@ static inline uint32_t gfx_pass_wait_ms(bool dirty, bool held, uint32_t since_dr
+@@ -132,4 +132,12 @@ static inline uint32_t gfx_pass_wait_ms(bool dirty, bool held, uint32_t since_dr
  // Make the next flush send every row
  void gfx_invalidate(void);
  
 +// Capsule+ Bubble look: a style's own lettering for gfx_text's cells (gfx.c)
 +extern bool (*gfx_cell_hook)(const font_t *f, int x, int y, uint8_t c, color_t fg);
++// Capsule+: called after each clear of an indexed (16-color) screen, to give the interface's colours their entries
++// before anti-aliased text takes them (gfx_reserve)
++extern void (*gfx_clear_hook)(void);
++// An indexed screen: c takes a palette entry now (nothing otherwise)
++void gfx_reserve(color_t c);
 +
  #endif
 diff --git a/core/ui/lang/es.po b/core/ui/lang/es.po
