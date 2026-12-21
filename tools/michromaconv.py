@@ -10,9 +10,9 @@ from PIL import Image, ImageDraw, ImageFont
 
 # (em size, extra weight in pixels, characters held: None all). Capitals, digits and punctuation only (0x20..0x5D): lower case draws as capitals
 LAST = 0x5D
-# the largest face holds only what a call sign or a DMR ID is written with
+# the largest face holds only what a call sign or a DMR ID is written with. 9: the 160 x 128 screens only (hud_ui.inc hud_face_lo)
 CALL = set(' 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ/-.')
-FACES = ((11, 0, None), (14, 1, None), (18, 1, None), (24, 2, None), (30, 2, CALL))
+FACES = ((9, 1, None), (11, 0, None), (14, 1, None), (18, 1, None), (24, 2, None), (30, 2, CALL))
 
 def glyphs(path, px, bold, held):
 	f = ImageFont.truetype(path, px)

@@ -31,9 +31,23 @@ static struct {
 
 // Capsule+'s behaviour (Home's keys, the Incoming RX window, the Command Center): on a colour screen of this size,
 // whichever look is chosen
+// The small screens (the MD-380 and MD-UV380's 160 x 128): the same interface, cut down (hud_small.inc)
+static bool hud_small(void)
+{
+	return CONFIG_UI_COLOR && gfx_bpp() != 1 && gfx_width() >= 160 && gfx_height() >= 128 && gfx_height() < 200;
+}
+
 static bool hud_active(void)
 {
-	return CONFIG_UI_COLOR && gfx_bpp() != 1 && gfx_width() >= 200 && gfx_height() >= 300;
+	return CONFIG_UI_COLOR && gfx_bpp() != 1 && ((gfx_width() >= 200 && gfx_height() >= 300) || hud_small());
+}
+
+// A text size on this screen: the small screens take each size a step down (their smallest is the 9 px face)
+static int hs(int px)
+{
+	if (!hud_small())
+		return px;
+	return px <= 14 ? 9 : px <= 18 ? 11 : px <= 24 ? 14 : 18;
 }
 
 // Drawn in the HUD look (else the Bubble look, Settings > Display > Visual style)
@@ -180,10 +194,15 @@ static void hud_draw(const hud_face_t *fc, int x, int base, const char *s, color
 }
 
 // The face for a size: the largest at or below it
+static int hud_face_lo(void)
+{
+	return hud_small() ? 0 : 1;	// the 9 px face (hud_faces[0]) is for the small screens
+}
+
 static int hud_face(int px)
 {
-	int i = HUD_FACE_COUNT - 1;
-	while (i > 0 && hud_faces[i].px > px)
+	int i = HUD_FACE_COUNT - 1, lo = hud_face_lo();
+	while (i > lo && hud_faces[i].px > px)
 		i--;
 	return i;
 }
@@ -201,7 +220,7 @@ static int hud_text(int px, int x, int cy, const char *s, color_t c, int align, 
 	const char *shown = s;
 	if (s == NULL || !s[0])
 		return 0;
-	for (int i = hud_face(px); i >= 0 && fc == NULL; i--) {
+	for (int i = hud_face(px), lo = hud_face_lo(); i >= lo && fc == NULL; i--) {
 		bool more = true;
 		for (int level = 0; more && fc == NULL; level++) {
 			if (strchr(s, TEXT_ALT_OPEN[0]))
@@ -213,14 +232,14 @@ static int hud_text(int px, int x, int cy, const char *s, color_t c, int align, 
 			// the largest face holds only what a call sign is written with
 			if (i == HUD_FACE_COUNT - 1 && strspn(alt, " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ/-.") != strlen(alt))
 				break;
-			if (hud_sw(&hud_faces[i], alt) <= max_w || (i == 0 && !more)) {
+			if (hud_sw(&hud_faces[i], alt) <= max_w || (i == hud_face_lo() && !more)) {
 				fc = &hud_faces[i];
 				shown = alt;
 			}
 		}
 	}
 	if (fc == NULL)
-		fc = &hud_faces[0];
+		fc = &hud_faces[hud_face_lo()];
 	size_t n = strlen(shown);
 	if (n > sizeof fit - 4)
 		n = sizeof fit - 4;
@@ -319,11 +338,11 @@ static void hu_panel(int x, int y, int w, int h, int c, unsigned cut, color_t fa
 		return;
 	}
 #endif
-	bool sel = face != hc.panel;
-	w -= 3;
-	h -= 4;
-	hu_fill(x + 3, y + 4, w, h, c, cut, hc.black);
-	hu_fill(x + 1, y + 2, w, h, c, cut, sel ? hc.wall : hc.wall_dim);
+	bool sel = face != hc.panel, sm = hud_small();
+	w -= sm ? 1 : 3;
+	h -= sm ? 2 : 4;
+	hu_fill(x + (sm ? 1 : 3), y + (sm ? 2 : 4), w, h, c, cut, hc.black);
+	hu_fill(x + 1, y + (sm ? 1 : 2), w, h, c, cut, sel ? hc.wall : hc.wall_dim);
 	int band = h / 7 < 3 ? 3 : h / 7, low = h * 3 / 5;
 	hu_rows(x, y, w, h, c, cut, 0, band, sel ? hc.bright : hc.band);
 	hu_rows(x, y, w, h, c, cut, band, low, face);
@@ -366,10 +385,10 @@ static void hu_tag(int x, int y, int w, int h, const char *word, color_t fill, c
 	}
 #endif
 	if (fill)
-		hu_fill(x, y, w, h, 4, HU_TR | HU_BL, fill);
+		hu_fill(x, y, w, h, hud_small() ? 2 : 4, HU_TR | HU_BL, fill);
 	else
-		hu_edge(x, y, w, h, 4, HU_TR | HU_BL, line);
-	hud_text(11, x + w / 2, y + h / 2, word, ink, HC, w - 4);
+		hu_edge(x, y, w, h, hud_small() ? 2 : 4, HU_TR | HU_BL, line);
+	hud_text(hs(11), x + w / 2, y + h / 2, word, ink, HC, w - (hud_small() ? 2 : 4));
 }
 
 static void hu_chev(int x, int cy, int h, color_t col)
@@ -442,37 +461,37 @@ static void hu_signal(int cx, int cy, int r, int thick, bool tx, bool rx, int16_
 	static char su[8], db[16];
 	sbuf_t b;
 	hu_ring(cx, cy, r, thick, 20, tx ? 20 : rx ? hu_level(dbm) : 0, tx ? hc.tx : hc.rx, big);
-	int in = 2 * (r - thick - 4);
+	int in = 2 * (r - thick - (hud_small() ? 1 : 4));
 	if (tx) {
-		hud_text(14, cx, cy - (big ? 6 : 0), "TX", hc.tx, HC, in);
+		hud_text(hs(14), cx, cy - (big ? 6 : 0), "TX", hc.tx, HC, in);
 		if (big && power != NULL && power[0])
-			hud_text(11, cx, cy + 8, power, hc.dim, HC, in);
+			hud_text(hs(11), cx, cy + 8, power, hc.dim, HC, in);
 	} else if (rx && dbm < 0) {
 		int32_t s = dbm >= -93 ? 9 : 9 - (-93 - dbm + 3) / 6;
 		sb_init(&b, su, sizeof su);
 		sb_chr(&b, 'S');
 		sb_u32(&b, (uint32_t)(s < 0 ? 0 : s), 1);
-		hud_text(14, cx, cy - (big ? 6 : 0), su, hc.white, HC, in);
+		hud_text(hs(14), cx, cy - (big ? 6 : 0), su, hc.white, HC, in);
 		if (big) {
 			sb_init(&b, db, sizeof db);
 			sb_i32(&b, dbm);
 			if (!BUB_ON())	// the Bubble look's lettering has room for the number alone
 				sb_str(&b, " DBM");
-			hud_text(11, cx, cy + 8, db, hc.dim, HC, in);
+			hud_text(hs(11), cx, cy + 8, db, hc.dim, HC, in);
 		}
 	} else {
-		hud_text(14, cx, cy - (big ? 6 : 0), "--", hc.dim, HC, in);
+		hud_text(hs(14), cx, cy - (big ? 6 : 0), "--", hc.dim, HC, in);
 	}
 	if (big)
-		hud_text(11, cx, cy + r - 2, "SIGNAL", hc.dim, HC, 2 * r);
+		hud_text(hs(11), cx, cy + r - 2, "SIGNAL", hc.dim, HC, 2 * r);
 }
 
 // ---- the status strip and the key bar -------------------------------------------------------------------------------
 
-#define HUD_PAD		3	// panels' margin at the screen edge
-#define HUD_STRIP_H	32
-#define HUD_BODY_Y	(HUD_PAD + HUD_STRIP_H + 4)
-#define HUD_BAR_H	30
+#define HUD_PAD		(hud_small() ? 1 : 3)	// panels' margin at the screen edge
+#define HUD_STRIP_H	(hud_small() ? 14 : 32)
+#define HUD_BODY_Y	(HUD_PAD + HUD_STRIP_H + (hud_small() ? 2 : 4))
+#define HUD_BAR_H	(hud_small() ? 13 : 30)
 #define HUD_BAR_Y	(gfx_height() - HUD_BAR_H - HUD_PAD)
 
 static void hud_strip(const radio_view_t *v, const ui_state_t *s)
@@ -485,7 +504,8 @@ static void hud_strip(const radio_view_t *v, const ui_state_t *s)
 #endif
 	ui_strip_draws++;
 	int w = gfx_width(), cy = HUD_PAD + HUD_STRIP_H / 2 - 1;
-	hu_panel(HUD_PAD, HUD_PAD, w - 2 * HUD_PAD, HUD_STRIP_H, 8, HU_TL | HU_BR, hc.panel, hc.dim, 1);
+	bool sm = hud_small();
+	hu_panel(HUD_PAD, HUD_PAD, w - 2 * HUD_PAD, HUD_STRIP_H, sm ? 4 : 8, HU_TL | HU_BR, hc.panel, hc.dim, 1);
 	radio_state_t st = v->state;
 	if (st == RS_IDLE && v->monitor && v->ch.mode != RADIO_MODE_DMR)
 		st = RS_RX;
@@ -513,37 +533,40 @@ static void hud_strip(const radio_view_t *v, const ui_state_t *s)
 		ink = hc.ink;
 	}
 #endif
-	int px = HUD_PAD + 7;
-	hu_tag(px, cy - 9, 50, 18, word, fill, hc.prim, ink);
-	int x = px + 58;
+	int px = HUD_PAD + (sm ? 3 : 7);
+	hu_tag(px, cy - (sm ? 5 : 9), sm ? 36 : 50, sm ? 11 : 18, word, fill, hc.prim, ink);
+	int x = px + (sm ? 40 : 58);
 	// right, right to left: the battery, the signal bars
 	int rx = w - HUD_PAD - 10;
 	if (!s->no_battery) {
 		uint8_t low = s->low_batt_pct ? s->low_batt_pct : 15;
 		color_t bc = s->battery_pct <= low ? hc.amber : hc.prim;
-		rx -= 28;
-		hu_edge(rx, cy - 7, 26, 14, 1, 0, bc);
-		gfx_fill(rx + 26, cy - 3, 2, 6, bc);
-		int fw = 22 * s->battery_pct / 100;
+		int bw = sm ? 15 : 26, bh = sm ? 8 : 14;
+		rx -= bw + 2;
+		hu_edge(rx, cy - bh / 2, bw, bh, 1, 0, bc);
+		gfx_fill(rx + bw, sm ? cy - 2 : cy - 3, 2, sm ? 4 : 6, bc);
+		int fw = (bw - 4) * s->battery_pct / 100;
 		if (fw > 0)
-			gfx_fill(rx + 2, cy - 5, fw, 10, bc);
-		rx -= 8;
+			gfx_fill(rx + 2, cy - bh / 2 + 2, fw, bh - 4, bc);
+		rx -= sm ? 4 : 8;
 	}
-	rx -= 20;
+	rx -= sm ? 12 : 20;
 	uint8_t bars = rssi_bars(v->rssi_dbm);
-	for (int i = 0; i < 4; i++)
-		gfx_fill(rx + i * 5, cy + 7 - (4 + i * 4), 3, 4 + i * 4, i < bars ? hc.prim : hc.line);
-	int room = rx - 6;
-	x += hud_text(14, x, cy, mode_word(v), hc.white, HL, room - x) + 8;
+	for (int i = 0; i < 4; i++) {
+		int bh = sm ? 2 + i * 2 : 4 + i * 4;
+		gfx_fill(rx + i * (sm ? 3 : 5), cy + (sm ? 4 : 7) - bh, sm ? 2 : 3, bh, i < bars ? hc.prim : hc.line);
+	}
+	int room = rx - (sm ? 3 : 6);
+	x += hud_text(hs(14), x, cy, mode_word(v), hc.white, HL, room - x) + (sm ? 4 : 8);
 	if (s->locked && x + 30 < room)
-		x += hud_text(11, x, cy, "LOCK", hc.amber, HL, room - x) + 6;
+		x += hud_text(hs(11), x, cy, "LOCK", hc.amber, HL, room - x) + 6;
 	if (s->unread && x + 20 < room) {
 		char m[6];
 		sbuf_t b;
 		sb_init(&b, m, sizeof m);
 		sb_chr(&b, 'M');
 		sb_u32(&b, s->unread > 9 ? 9 : s->unread, 1);
-		hud_text(11, x, cy, m, hc.amber, HL, room - x);
+		hud_text(hs(11), x, cy, m, hc.amber, HL, room - x);
 	}
 }
 
@@ -561,15 +584,16 @@ static void hud_bar(const ui_state_t *s, const char *left, const char *mid, cons
 	if (s->toast != NULL) {
 		static char up[64];
 		hud_upper(up, sizeof up, s->toast);
-		hu_panel(HUD_PAD, y, w - 2 * HUD_PAD, HUD_BAR_H, 8, HU_TL | HU_BR, hc.prim, hc.bright, 1);
-		hud_text(14, w / 2, cy, up, hc.ink, HC, w - 24);
+		hu_panel(HUD_PAD, y, w - 2 * HUD_PAD, HUD_BAR_H, hud_small() ? 4 : 8, HU_TL | HU_BR, hc.prim, hc.bright, 1);
+		hud_text(hs(14), w / 2, cy, up, hc.ink, HC, w - 24);
 		return;
 	}
-	hu_panel(HUD_PAD, y, w - 2 * HUD_PAD, HUD_BAR_H, 8, HU_TL | HU_BR, hc.panel, hc.prim, 1);
-	int lw = hud_text(18, 14, cy, left, hc.bright, HL, w / 3);
-	int rw = hud_text(18, w - 17, cy, right, hc.bright, HR, w / 3);
+	int m = hud_small() ? 6 : 14;
+	hu_panel(HUD_PAD, y, w - 2 * HUD_PAD, HUD_BAR_H, hud_small() ? 4 : 8, HU_TL | HU_BR, hc.panel, hc.prim, 1);
+	int lw = hud_text(hs(18), m, cy, left, hc.bright, HL, w / 3);
+	int rw = hud_text(hs(18), w - m - 3, cy, right, hc.bright, HR, w / 3);
 	if (mid != NULL && mid[0])
-		hud_text(11, (14 + lw + w - 17 - rw) / 2, cy, mid, hc.dim, HC, w - 31 - lw - rw - 12);
+		hud_text(hs(11), (m + lw + w - m - 3 - rw) / 2, cy, mid, hc.dim, HC, w - 2 * m - 3 - lw - rw - 12);
 }
 
 // A screen's title band: a chevron, the name, and a note on the right (NULL: none). Returns the y below it
@@ -580,6 +604,13 @@ static int hud_title(int y, const char *name, const char *right, color_t rcol)
 		return bub_title(y, name, right, rcol);
 #endif
 	int w = gfx_width(), x0 = HUD_PAD, bw = w - 2 * HUD_PAD;
+	if (hud_small()) {
+		hu_panel(x0, y, bw, 12, 4, HU_TL | HU_BR, hc.panel, hc.prim, 1);
+		hu_chev(x0 + 4, y + 5, 5, hc.prim);
+		int rw = right != NULL && right[0] ? hud_text(9, x0 + bw - 4, y + 5, right, rcol, HR, 76) + 5 : 0;
+		hud_text(9, x0 + 12, y + 5, name, hc.white, HL, bw - 15 - rw);
+		return y + 14;
+	}
 	hu_panel(x0, y, bw, 24, 8, HU_TL | HU_BR, hc.panel, hc.prim, 1);
 	hu_chev(x0 + 7, y + 10, 10, hc.prim);
 	int rw = right != NULL && right[0] ? hud_text(11, x0 + bw - 12, y + 11, right, rcol, HR, 90) + 8 : 0;
@@ -601,7 +632,7 @@ static void hud_keys(const ui_state_t *s, const char *left, const char *right)
 		return;
 	}
 	ui_hint_draws++;
-	int w = gfx_width(), y = HUD_BAR_Y, kw = (w - 2 * HUD_PAD - 30) / 2, cy = y + HUD_BAR_H / 2 - 2;
+	int w = gfx_width(), y = HUD_BAR_Y, kw = (w - 2 * HUD_PAD - (hud_small() ? 26 : 30)) / 2, cy = y + HUD_BAR_H / 2 - (hud_small() ? 0 : 2);
 	static char t[24];
 	const char *word[2] = { left, right };
 	for (int k = 0; k < 2; k++) {
@@ -609,14 +640,18 @@ static void hud_keys(const ui_state_t *s, const char *left, const char *right)
 		int x = k ? w - HUD_PAD - kw - 3 : HUD_PAD;
 		if (!word[k][0])
 			continue;
-		hu_panel(x, y, kw + 3, HUD_BAR_H, 8, k ? HU_TR | HU_BL : HU_TL | HU_BR, hc.panel, c, 1);
+		hu_panel(x, y, kw + 3, HUD_BAR_H, hud_small() ? 4 : 8, k ? HU_TR | HU_BL : HU_TL | HU_BR, hc.panel, c, 1);
+		if (hud_small()) {
+			hud_text(9, x + (kw + 3) / 2, cy, word[k], c, HC, kw - 2);
+			continue;
+		}
 		sbuf_t b;
 		sb_init(&b, t, sizeof t);
 		bool tight = strlen(word[k]) > 4;	// "[CLOSE]" stays at the full size where "[ CLOSE ]" would shrink
 		sb_str(&b, tight ? "[" : "[ ");
 		sb_str(&b, word[k]);
 		sb_str(&b, tight ? "]" : " ]");
-		hud_text(14, x + kw / 2, cy, t, c, HC, kw - 8);
+		hud_text(hs(14), x + kw / 2, cy, t, c, HC, kw - 8);
 	}
 }
 
@@ -815,7 +850,7 @@ static void hud_home_single(const radio_view_t *v, const ui_state_t *s)
 		sb_init(&b, opt, sizeof opt);
 		sb_str(&b, "CH ");
 		sb_u32(&b, v->channel_number, 1);
-		int tw = hud_sw(&hud_faces[0], opt) + 12;
+		int tw = hud_sw(&hud_faces[hud_face_lo()], opt) + 12;
 		if (tw < 40)
 			tw = 40;
 		hu_tag(ix, cy - 8, tw, 16, opt, hc.prim, 0, hc.ink);
@@ -901,7 +936,7 @@ static void hud_home_single(const radio_view_t *v, const ui_state_t *s)
 	}
 	int lx = hud_text(11, ix, fy, tx ? "TX" : "RX", hc.dim, HL, 40) + 6;
 	int fw = hud_text(18, ix + lx, fy, fl, tx ? hc.tx : hc.prim, HL, iw - lx - pw);
-	if (lx + fw + 5 + hud_sw(&hud_faces[0], "MHZ") <= iw - pw)
+	if (lx + fw + 5 + hud_sw(&hud_faces[hud_face_lo()], "MHZ") <= iw - pw)
 		hud_text(11, ix + lx + fw + 5, fy, "MHZ", hc.dim, HL, 40);
 
 	// ---- the bottom windows
@@ -1229,11 +1264,17 @@ static color_t hud_fall_col(int8_t d)
 	return d < -114 ? 0 : d < -102 ? hc.wall : d < -88 ? hc.dim : d < -72 ? hc.prim : hc.amber;
 }
 
+static void hsm_scope(const radio_view_t *v, const ui_state_t *s, const radio_scope_view_t *sc);
+
 static void hud_scope_draw(void)
 {
 	const radio_view_t *v = ui_view();
 	const ui_state_t *s = &ui_st;
 	const radio_scope_view_t *sc = &v->scope;
+	if (hud_small()) {
+		hsm_scope(v, s, sc);
+		return;
+	}
 	int w = gfx_width();
 	int x0 = HUD_PAD, bw = w - 2 * HUD_PAD, y = HUD_BODY_Y;
 	static char t1[24], t2[24];
@@ -2164,6 +2205,16 @@ static void hud_buddies_draw(void)
 	sb_u32(&b, n, 1);
 	sb_str(&b, "/16");
 	int y = hud_title(HUD_BODY_Y, "BUDDIES", t1, hc.amber);
+	bool sm = hud_small();
+	if (n == 0 && sm) {
+		hu_panel(x0, y + 4, bw, 60, 5, HU_TL | HU_BR, hc.panel, hc.amber, 1);
+		hud_text(11, w / 2, y + 18, "NO BUDDIES YET", hc.amber, HC, bw - 8);
+		hud_text(9, w / 2, y + 36, "PRESS # ON A CALL", hc.dim, HC, bw - 8);
+		hud_text(9, w / 2, y + 48, "TO ADD A BUDDY", hc.dim, HC, bw - 8);
+		hud_keys(s, "", "BACK");
+		ui_draw_banner(s);
+		return;
+	}
 	if (n == 0) {
 		hu_panel(x0, y + 10, bw, 96, 9, HU_TL | HU_BR, hc.panel, hc.amber, 1);
 		hud_text(14, w / 2, y + 34, "NO BUDDIES YET", hc.amber, HC, bw - 20);
@@ -2173,7 +2224,9 @@ static void hud_buddies_draw(void)
 		ui_draw_banner(s);
 		return;
 	}
-	int rowh = 46, rows = (HUD_BAR_Y - 3 - y) / rowh;
+	int rowh = sm ? 27 : 46, rows = (HUD_BAR_Y - 3 - y) / rowh;
+	if (rows < 1)
+		rows = 1;
 	if (hbd_sel >= n)
 		hbd_sel = (uint8_t)(n - 1);
 	if (hbd_sel < hbd_top)
@@ -2185,16 +2238,17 @@ static void hud_buddies_draw(void)
 		const hud_buddy_t *bd = &hbd.list[i];
 		bool focus = i == hbd_sel, ask = focus && hbd_ask == (int)i;
 		int ry = y + r * rowh;
-		hu_panel(x0, ry, bw, rowh - 2, 8, HU_TL | HU_BR, ask ? hc.tx : focus ? hc.amber : hc.panel,
+		hu_panel(x0, ry, bw, rowh - 2, sm ? 4 : 8, HU_TL | HU_BR, ask ? hc.tx : focus ? hc.amber : hc.panel,
 			 focus ? hc.white : hc.dim, focus ? 2 : 1);
 		color_t fg = focus ? hc.ink : hc.white, sub = focus ? hc.ink : hc.dim;
 		// the star badge
-		int sx = x0 + 14, sy = ry + rowh / 2 - 1;
+		int sx = x0 + (sm ? 7 : 14), sy = ry + rowh / 2 - 1;
 		for (int k = 0; k < 5; k++)
 			gfx_fill(sx - k, sy - 4 + k, 2 * k + 1, 1, focus ? hc.ink : hc.amber),
 			gfx_fill(sx - k, sy + 4 - k, 2 * k + 1, 1, focus ? hc.ink : hc.amber);
 		hud_upper(t1, sizeof t1, bd->label);
-		hud_text(18, x0 + 28, ry + 15, t1, fg, HL, bw - 40);
+		int tx0 = x0 + (sm ? 16 : 28);
+		hud_text(hs(18), tx0, ry + (sm ? 7 : 15), t1, fg, HL, bw - (sm ? 20 : 40));
 		sb_init(&b, t2, sizeof t2);
 		if (ask) {
 			sb_str(&b, "OK AGAIN: REMOVE");
@@ -2202,7 +2256,7 @@ static void hud_buddies_draw(void)
 			sb_str(&b, "ID ");
 			sb_u32(&b, bd->id, 1);
 		}
-		hud_text(11, x0 + 28, ry + 33, t2, sub, HL, bw - 40);
+		hud_text(hs(11), tx0, ry + (sm ? 17 : 33), t2, sub, HL, bw - (sm ? 20 : 40));
 	}
 	hud_keys(s, "REMOVE", "BACK");
 	ui_draw_banner(s);
@@ -2709,6 +2763,10 @@ static void hud_popup(const ui_state_t *s)
 	hud_keys(s, hp.held ? "FREE" : "HOLD", "CLOSE");
 }
 
+static bool hsm_home(const radio_view_t *v, const ui_state_t *s);
+static bool hsm_list(const radio_view_t *v, const ui_state_t *s, const ui_list_t *l);
+static bool hsm_quick(const radio_view_t *v, const ui_state_t *s);
+
 static bool hud_home(const radio_view_t *v, const ui_state_t *s)
 {
 	if (!hud_active() || !hud_home_ok(v))
@@ -2717,6 +2775,8 @@ static bool hud_home(const radio_view_t *v, const ui_state_t *s)
 	if (custom_ui_enabled())
 		return bub_home(v, s);
 #endif
+	if (hud_small())
+		return hsm_home(v, s);
 	bool pop = hp.shown && hud_pop_context(s);
 	if (hp.cmd) {
 		hud_home_cmd(v, s);
@@ -2831,6 +2891,8 @@ static bool hud_list(const radio_view_t *v, const ui_state_t *s, const ui_list_t
 {
 	if (!hud_drawn() || l->body != NULL || l->header != NULL)
 		return false;	// text pages and search results keep their own layout
+	if (hud_small())
+		return hsm_list(v, s, l);
 	int w = gfx_width();
 	int top = HUD_BODY_Y + 2, bot = HUD_BAR_Y - 2;
 	gfx_clear(hc.bg);
@@ -2971,6 +3033,8 @@ static bool hud_quick(const radio_view_t *v, const ui_state_t *s)
 {
 	if (!hud_drawn())
 		return false;
+	if (hud_small())
+		return hsm_quick(v, s);
 	int w = gfx_width();
 	int x0 = HUD_PAD, bw = w - 2 * HUD_PAD;
 	int y = HUD_BODY_Y + 2, bot = HUD_BAR_Y - 2;
@@ -3041,10 +3105,31 @@ static void hud_capsule_icon(int cx, int cy)
 		gfx_fill(cx - r + 8, by + 34 + 5 * k, 2 * r + 1 - 16, 2, hc.prim);
 }
 
+// The mark at about half the size, for the small screens' start-up screen (about 17 by 36)
+static void hud_capsule_icon_small(int cx, int cy)
+{
+	const int r = 8, h = 28, top = cy - 18, by = top + 7;
+	gfx_fill(cx - r + 2, top, 2, 10, hc.amber);
+	for (int y = 0; y < h; y++) {
+		int ho = hu_pill_hw(y, h, r);
+		gfx_fill(cx - ho, by + y, 2 * ho + 1, 1, hc.bright);
+		if (y < 1 || y > h - 2)
+			continue;
+		int hi = hu_pill_hw(y - 1, h - 2, r - 1);
+		gfx_fill(cx - hi, by + y, 2 * hi + 1, 1, y < 14 ? hc.prim : hc.panel);
+	}
+	for (int k = 0; k < 2; k++)
+		gfx_fill(cx - r + 4, by + 18 + 3 * k, 2 * r + 1 - 8, 1, hc.prim);
+}
+
+static bool hsm_splash(const char *board_name, const char *line1, const char *line2);
+
 static bool hud_splash_draw(const char *board_name, const char *line1, const char *line2)
 {
 	if (!hud_active())
 		return false;
+	if (hud_small())
+		return hsm_splash(board_name, line1, line2);
 	int w = gfx_width(), h = gfx_height(), cx = w / 2, cy = 98;
 	gfx_clear(hc.bg);
 	// the boot line along the top, a ruler under it
@@ -3106,3 +3191,5 @@ static bool hud_splash(const char *board_name, const char *line1, const char *li
 	return hud_splash_draw(board_name, line1, line2);
 #endif
 }
+
+#include "hud_small.inc"
