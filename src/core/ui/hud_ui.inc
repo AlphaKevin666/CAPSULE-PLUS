@@ -2833,7 +2833,7 @@ static bool hud_home(const radio_view_t *v, const ui_state_t *s)
 // ---- lists: the menu and every submenu -----------------------------------------------------------------------------
 
 // The menu's icons, picked by a word in the item's name
-enum { HI_DOT, HI_PERSON, HI_GRID, HI_SCAN, HI_MAIL, HI_GEAR, HI_CROSS, HI_SLIDERS, HI_CLOCK, HI_INFO, HI_SAT };
+enum { HI_DOT, HI_PERSON, HI_GRID, HI_SCAN, HI_MAIL, HI_GEAR, HI_CROSS, HI_SLIDERS, HI_CLOCK, HI_INFO, HI_SAT, HI_BOOK, HI_STAR };
 
 static int hud_icon_kind(const char *up)
 {
@@ -2843,6 +2843,7 @@ static int hud_icon_kind(const char *up)
 		{ "SETTING", HI_GEAR }, { "POSITION", HI_CROSS }, { "GPS", HI_CROSS }, { "LOCATION", HI_CROSS },
 		{ "TOOL", HI_SLIDERS }, { "QUICK", HI_SLIDERS }, { "RECENT", HI_CLOCK }, { "HEARD", HI_CLOCK },
 		{ "HISTORY", HI_CLOCK }, { "ABOUT", HI_INFO }, { "INFO", HI_INFO }, { "SAT", HI_SAT },
+		{ "LOG", HI_BOOK }, { "FAVOR", HI_STAR },
 	};
 	for (size_t i = 0; i < sizeof map / sizeof map[0]; i++) {
 		const char *w = map[i].word;
@@ -2914,6 +2915,25 @@ static void hud_icon(int kind, int cx, int cy, color_t c)
 		gfx_fill(cx + 5, cy - 3, 5, 7, c);
 		gfx_fill(cx - 4, cy, 9, 1, c);
 		break;
+	case HI_BOOK:	// an open logbook
+		gfx_fill(cx - 8, cy - 6, 7, 1, c), gfx_fill(cx + 2, cy - 6, 7, 1, c);
+		gfx_fill(cx - 8, cy + 6, 17, 1, c);
+		gfx_fill(cx - 8, cy - 6, 1, 12, c), gfx_fill(cx + 8, cy - 6, 1, 12, c), gfx_fill(cx, cy - 5, 1, 11, c);
+		for (int k = 0; k < 3; k++)
+			gfx_fill(cx - 6, cy - 3 + k * 3, 4, 1, c), gfx_fill(cx + 3, cy - 3 + k * 3, 4, 1, c);
+		break;
+	case HI_STAR:	// a five-point star, row by row
+	{
+		static const int8_t half[] = { 0, 0, 1, 1, 2, 8, 6, 4, 3, 4, 5, 6, 7 };	// half-widths, top to bottom
+		for (int k = 0; k < (int)sizeof half; k++) {
+			int y = cy - 7 + k;
+			if (k < 9)
+				gfx_fill(cx - half[k], y, 2 * half[k] + 1, 1, c);
+			else	// the two legs
+				gfx_fill(cx - half[k], y, 3, 1, c), gfx_fill(cx + half[k] - 2, y, 3, 1, c);
+		}
+		break;
+	}
 	default:
 		for (int k = 0; k < 5; k++)
 			gfx_fill(cx - k, cy - 4 + k, 2 * k + 1, 1, c), gfx_fill(cx - k, cy + 4 - k, 2 * k + 1, 1, c);

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (c) 2026 Capsule+ (W5ADH)
 """Build Capsule+ for a radio.
 
@@ -117,8 +117,11 @@ def package(tree, board, version, dist, variant, sums):
 
 def finish(tree, dist, sums):
     (dist / 'SHA256SUMS').write_text(''.join(sums))
-    # the license texts go with the image: Capsule+'s, the base firmware's (MIT, its copyright notice) and the font's
+    # the license texts go with the image: Capsule+'s (GPL-3.0-or-later, with NOTICE naming every author), the base
+    # firmware's (MIT, its copyright notice), Codec 2's (LGPL-2.1, M17 voice) and the fonts'
     shutil.copy(ROOT / 'LICENSE', dist / 'LICENSE-Capsule-Plus.txt')
+    shutil.copy(ROOT / 'NOTICE', dist / 'NOTICE.txt')
+    shutil.copy(tree / 'LICENSES' / 'LGPL-2.1-only.txt', dist / 'LICENSE-Codec2-LGPL.txt')
     shutil.copy(tree / 'LICENSE', dist / 'LICENSE-base-firmware.txt')
     shutil.copy(ROOT / 'fonts' / 'OFL.txt', dist / 'LICENSE-Michroma-OFL.txt')
     # the Bubble look's Saira Semi Condensed Bold (src/core/ui/fonts/saira_bold.inc): the same license, its own notice

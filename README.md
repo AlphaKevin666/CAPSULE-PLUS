@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: MIT -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <!-- Copyright (c) 2026 Capsule+ (W5ADH) -->
 
 # Capsule+
@@ -46,6 +46,8 @@ keeps the codec already on the radio.
 
 ## Licenses
 
-Capsule+'s own code is MIT licensed (`LICENSE`). It is built on [RadioFoundry](https://github.com/RadioFoundry/RadioFoundry),
-also MIT licensed: the base's files keep their copyright notices, and every image ships with the base's license text
-(`LICENSE-base-firmware.txt`). Michroma is Copyright 2011 Vernon Adams, SIL Open Font License 1.1 (`fonts/OFL.txt`).
+Capsule+ is licensed under the GNU General Public License, version 3 or later (`LICENSE`). System Fusion, D-STAR,
+M17 and MDC1200 come from Capsule, by lyra XE1POC and Henri Lavikainen OH6HL (GPL-3.0-or-later). M17 voice uses
+Codec 2 by David Rowe (LGPL-2.1). The base firmware is MIT licensed, and its files keep their copyright notices. Every
+image ships with these license texts, and `NOTICE` lists who wrote what. Michroma is Copyright 2011 Vernon Adams,
+SIL Open Font License 1.1 (`fonts/OFL.txt`).

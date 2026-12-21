@@ -14,31 +14,7 @@
 
 #if CONFIG_UI_BUBBLE
 
-// Capsule helpers Capsule+'s base doesn't have
-static inline uint32_t radio_tx_frequency(const radio_view_t *v)
-{
-	return v->ch.tx_hz;
-}
-
-// A received call's row in the heard list: the first callsign-shaped word of the stored name, else the ID
-static void recent_dmr_identity(sbuf_t *b, const ui_recent_t *r)
-{
-	const char *p = r->name;
-	while (*p == ' ' || *p == '\t') p++;
-	const char *start = p;
-	bool letter = false, digit = false;
-	while (*p && *p != ' ' && *p != '\t') {
-		char c = *p++;
-		if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) letter = true;
-		else if (c >= '0' && c <= '9') digit = true;
-		else if (c != '/') { letter = false; break; }
-	}
-	if (letter && digit && p - start < CODEPLUG_NAME_LEN) {
-		while (start < p) sb_chr(b, *start++);
-	} else {
-		sb_u32(b, r->src, 1);
-	}
-}
+// (radio_tx_frequency and recent_dmr_identity: the base has them now)
 
 #define CU_BG		cu_p.bg	// the screen (black, but Drive Light's)
 #define CU_ONCOL	RGB565(35, 35, 31)	// text on green and amber, in both palettes
