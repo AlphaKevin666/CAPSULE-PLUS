@@ -1249,16 +1249,17 @@ static void hud_alias_fill(uint32_t src, char *call, size_t cn, char *name, size
 		str_copy(call, cn, hp.call);
 }
 
+// The receive window opens only on dual watch itself: Home with dual watch on, nothing else open over it. Not on
+// single watch, the Command Center, Quick, a menu, Messages or any other screen, for a buddy as for anyone (a buddy
+// still gets the chime everywhere)
 static bool hud_pop_context(const ui_state_t *s)
 {
-	if (hp.buddy)
-		return true;
 #if CONFIG_DUAL_WATCH
-	if (s->dual.on)
-		return true;
-#endif
+	return s->dual.on && !hp.cmd && ui_frame()->scr == SCR_HOME;
+#else
 	(void)s;
-	return hp.cmd;
+	return false;
+#endif
 }
 
 static void hud_circle(int cx, int cy, int r, color_t col)
