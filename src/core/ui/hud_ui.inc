@@ -1061,6 +1061,14 @@ static void hud_home_single(const radio_view_t *v, const ui_state_t *s)
 			 HL, iw / 2);
 		if (!analog)
 			hud_text(11, ix + iw, ly, l2, hc.dim, HR, iw / 2);
+#if CONFIG_MDC1200
+		else if (rxing && mdc_channel(v) && v->mdc.source != 0) {	// the caller's MDC-1200 ID, once its burst is heard
+			sb_init(&b, opt, sizeof opt);
+			sb_str(&b, "ID ");
+			sb_mdc_id(&b, v->mdc.source);
+			hud_text(14, ix + iw, ly, opt, hc.rx, HR, iw / 2);
+		}
+#endif
 		static char big[48], sub[48];
 		hud_upper(big, sizeof big, up);
 		hud_upper(sub, sizeof sub, l1);
@@ -1117,6 +1125,20 @@ static void hud_home_single(const radio_view_t *v, const ui_state_t *s)
 	} else {
 		hud_text(11, bx, by + 10, "LAST HEARD", hc.prim, HL, bw);
 		bool any = false;
+#if CONFIG_MDC1200
+		// an MDC-1200 channel: the last unit ID heard on it, and when
+		if (mdc_channel(v) && v->mdc.last_ms != 0 && (int32_t)(s->now_ms - v->mdc.last_ms) >= 0) {
+			sb_init(&b, opt, sizeof opt);
+			sb_str(&b, "ID ");
+			sb_mdc_id(&b, v->mdc.last_source);
+			hud_text(18, bx, by + 10 + (bly - by - 10) * 35 / 100, opt, hc.white, HL, bw);
+			hud_text(14, bx, by + 10 + (bly - by - 10) * 67 / 100, "MDC-1200", hc.dim, HL, bw);
+			static char mage[16];
+			hud_age(mage, sizeof mage, s->now_ms - v->mdc.last_ms);
+			hud_text(11, bx + bw, bly, mage, hc.dim, HR, bw / 2);
+			any = true;
+		}
+#endif
 #if CONFIG_DMR
 		for (uint8_t i = 0; i < ui_recent_count() && !any; i++) {
 			const ui_recent_t *r = ui_recent_get(i);
@@ -3333,33 +3355,15 @@ static bool hud_quick(const radio_view_t *v, const ui_state_t *s)
 	gfx_clear(hc.bg);
 	hud_strip(v, s);
 	y = hud_title(y - 2, "QUICK HUD", NULL, 0);
-	// the mode tile and the power tile go on top
-	int mode = -1, power = -1;
+	// Capsule+: the tiles in their number order, two to a row, the first row taller; a power tile shows its gauge
+	int top_h = 62, half = bw / 2;
+	int rows_n = (UI_QUICK_TILES + 1) / 2;
+	int ch = rows_n > 1 ? (bot - y - top_h) / (rows_n - 1) : top_h;
 	for (int i = 0; i < UI_QUICK_TILES; i++) {
-		uint8_t k = ui_quick_kind(i, v);
-		if (mode < 0 && (k == QT_MODE || k == QT_TO_VFO))
-			mode = i;
-		if (power < 0 && k == QT_POWER)
-			power = i;
-	}
-	if (mode < 0)
-		mode = power == 0 ? 1 : 0;
-	int top_h = 62, pw = bw * 2 / 5;
-	if (power >= 0) {
-		hud_quick_cell(mode, x0, y, bw - pw + 1, top_h, v, s, false);
-		hud_quick_cell(power, x0 + bw - pw - 1, y, pw + 1, top_h, v, s, true);
-	} else {
-		hud_quick_cell(mode, x0, y, bw, top_h, v, s, false);
-	}
-	y += top_h;
-	int rest = UI_QUICK_TILES - 1 - (power >= 0);
-	int rows_n = (rest + 1) / 2, ch = (bot - y) / (rows_n ? rows_n : 1), half = bw / 2, n = 0;
-	for (int i = 0; i < UI_QUICK_TILES; i++) {
-		if (i == mode || i == power)
-			continue;
-		int cx = x0 + (n % 2) * (half - 1), cy = y + (n / 2) * ch;
-		hud_quick_cell(i, cx, cy, n % 2 ? bw - half + 1 : half + 1, ch, v, s, false);
-		n++;
+		int row = i / 2, cx = x0 + (i % 2) * (half - 1);
+		int cy = row == 0 ? y : y + top_h + (row - 1) * ch;
+		int cw = i % 2 ? bw - half + 1 : (i == UI_QUICK_TILES - 1 ? bw : half + 1);
+		hud_quick_cell(i, cx, cy, cw, row == 0 ? top_h : ch, v, s, ui_quick_kind(i, v) == QT_POWER);
 	}
 	hud_keys(s, "OK", "BACK");
 	ui_draw_banner(s);

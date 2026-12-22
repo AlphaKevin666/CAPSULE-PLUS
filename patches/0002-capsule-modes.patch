@@ -1519,13 +1519,15 @@ index 053b8ca..61c37d6 100644
  # The codec slot and windows come from boards/dm32/memory.ld (__codec_*); profile is the id rfoundry gives a merged codec
  [codec]
 diff --git a/boards/dm32/config.mk b/boards/dm32/config.mk
-index bbf3ceb..cc1f41f 100644
+index bbf3ceb..b10cb4d 100644
 --- a/boards/dm32/config.mk
 +++ b/boards/dm32/config.mk
-@@ -49,3 +49,16 @@ TCP_CONNS ?= 2
+@@ -49,3 +49,18 @@ TCP_CONNS ?= 2
  # Capsule+: satellite tracking (orbit data loaded over the cable, core/satellite)
  CONFIG_SATELLITE_TLE ?= y
  CONFIG_UI_BUBBLE ?= y
++# Capsule+: MDC-1200 unit IDs on FM channels, sent and decoded (from Capsule); set per channel in the codeplug editor
++CONFIG_MDC1200 ?= y
 +# Capsule+: from Capsule, System Fusion, D-STAR and M17 (Codec 2 voice). Capsule's other extras stay off for room
 +CONFIG_YSF ?= y
 +CONFIG_DSTAR ?= y
