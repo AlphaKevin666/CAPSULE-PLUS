@@ -943,10 +943,14 @@ static int hud_text2(int px, int x, int cy, int gap, const char *str, color_t c,
 static void hud_alias_fill(uint32_t src, char *call, size_t cn, char *name, size_t nn, char *loc, size_t ln);
 static uint32_t hud_pane_src(int pane);
 
+// Capsule+: two scratch lines shared by Home, the dual watch panes and the Quick tiles (one screen is drawn at a time;
+// main RAM on the DM-32UV is short)
+static char hud_wa[64], hud_wb[64];
+
 static void hud_home_single(const radio_view_t *v, const ui_state_t *s)
 {
 	int w = gfx_width();
-	static char buf[64], up[64], opt[20], fl[24], l1[48], l2[24];
+	static char opt[20], fl[24], l1[48], l2[24];
 	static char call[24], name[32], loc[40];
 	sbuf_t b;
 	bool tx = v->state == RS_TX, data = tx && sending_data(v);
@@ -1012,12 +1016,12 @@ static void hud_home_single(const radio_view_t *v, const ui_state_t *s)
 		nx += tw + 6;
 	}
 	if (s->entry)
-		home_entry_text(s, buf, sizeof buf);
+		home_entry_text(s, hud_wa, sizeof hud_wa);
 	else if (v->vfo)
-		str_copy(buf, sizeof buf, "VFO");
+		str_copy(hud_wa, sizeof hud_wa, "VFO");
 	else
-		str_copy(buf, sizeof buf, v->ch.name);
-	hud_upper(up, sizeof up, buf);
+		str_copy(hud_wa, sizeof hud_wa, v->ch.name);
+	hud_upper(hud_wb, sizeof hud_wb, hud_wa);
 	int sw = 54, sx = ix + iw - sw;
 	if (tx)
 		hu_tag(sx, cy - 8, sw, 16, "TX", hc.tx, 0, hc.white);
@@ -1025,16 +1029,16 @@ static void hud_home_single(const radio_view_t *v, const ui_state_t *s)
 		hu_tag(sx, cy - 8, sw, 16, "RX", hc.rx, 0, hc.ink);
 	else
 		hu_tag(sx, cy - 8, sw, 16, s->scanning ? "SCAN" : "STBY", 0, hc.dim, hc.dim);
-	hud_text(14, nx, cy, up, hc.white, HL, sx - 6 - nx);
+	hud_text(14, nx, cy, hud_wb, hc.white, HL, sx - 6 - nx);
 	hu_ruler(ix, y0 + 31, iw);
 
 	int ly = y0 + 46;
 	if (tx) {
 		hud_text(11, ix, ly, "TRANSMITTING", hc.tx, HL, iw);
-		hud_upper(up, sizeof up, data ? TR(STATE_SENDING, "SENDING") : TR(STATE_TALKING, "TALKING"));
-		hud_text(24, ix, ly + 22, up, hc.tx, HL, iw);
-		hud_upper(up, sizeof up, l1);
-		hud_text(18, ix, ly + 50, up, hc.white, HL, iw);
+		hud_upper(hud_wb, sizeof hud_wb, data ? TR(STATE_SENDING, "SENDING") : TR(STATE_TALKING, "TALKING"));
+		hud_text(24, ix, ly + 22, hud_wb, hc.tx, HL, iw);
+		hud_upper(hud_wb, sizeof hud_wb, l1);
+		hud_text(18, ix, ly + 50, hud_wb, hc.white, HL, iw);
 		hud_text(14, ix, ly + 70, analog ? "" : l2, hc.dim, HL, iw);
 	} else if (live) {
 		hud_text(11, ix, ly, "RECEIVING", hc.rx, HL, iw / 2);
@@ -1049,7 +1053,7 @@ static void hud_home_single(const radio_view_t *v, const ui_state_t *s)
 		hud_text(30, ix, ly + 20, call, hc.rx, HL, iw);
 		bool id_only = call[0] >= '0' && call[0] <= '9' && !name[0];
 		hud_text(18, ix, ly + 44, id_only ? "NOT IN DATABASE" : name, id_only ? hc.dim : hc.white, HL, iw);
-		// the place, in white on up to two lines, after an amber marker
+		// the place, in white on hud_wb to two lines, after an amber marker
 		if (loc[0]) {
 			hu_chev(ix, ly + 63, 6, hc.amber);
 			hud_text2(14, ix + 11, ly + 63, 15, loc, hc.white, iw - 11);
@@ -1070,7 +1074,7 @@ static void hud_home_single(const radio_view_t *v, const ui_state_t *s)
 		}
 #endif
 		static char big[48], sub[48];
-		hud_upper(big, sizeof big, up);
+		hud_upper(big, sizeof big, hud_wb);
 		hud_upper(sub, sizeof sub, l1);
 #if CONFIG_DMR
 		if (v->ch.mode == RADIO_MODE_DMR && v->dmr.target_id) {
@@ -1109,8 +1113,8 @@ static void hud_home_single(const radio_view_t *v, const ui_state_t *s)
 	int bx = x0 + 9, bw = lw - 21, bly = by + bh - 14;	// bly: the bottom line, clear of the panel's edge
 	if (busy) {
 		hu_chev(bx, by + 15, 10, hc.amber);
-		hud_upper(up, sizeof up, l1);
-		hud_text(18, bx + 18, by + 15, up, hc.white, HL, bw - 18);
+		hud_upper(hud_wb, sizeof hud_wb, l1);
+		hud_text(18, bx + 18, by + 15, hud_wb, hc.white, HL, bw - 18);
 		hud_text(11, bx, bly - 21, analog ? "" : l2, hc.dim, HL, bw);
 		gfx_fill(bx, bly - 11, bw, 1, hc.line);
 		uint32_t secs = tx ? v->tx_elapsed_ms / 1000u : 0;
@@ -1133,9 +1137,8 @@ static void hud_home_single(const radio_view_t *v, const ui_state_t *s)
 			sb_mdc_id(&b, v->mdc.last_source);
 			hud_text(18, bx, by + 10 + (bly - by - 10) * 35 / 100, opt, hc.white, HL, bw);
 			hud_text(14, bx, by + 10 + (bly - by - 10) * 67 / 100, "MDC-1200", hc.dim, HL, bw);
-			static char mage[16];
-			hud_age(mage, sizeof mage, s->now_ms - v->mdc.last_ms);
-			hud_text(11, bx + bw, bly, mage, hc.dim, HR, bw / 2);
+			hud_age(opt, sizeof opt, s->now_ms - v->mdc.last_ms);	// opt again: the ID line is drawn
+			hud_text(11, bx + bw, bly, opt, hc.dim, HR, bw / 2);
 			any = true;
 		}
 #endif
@@ -1186,7 +1189,7 @@ static void hud_dual_pane(const radio_view_t *v, const ui_state_t *s, int i, int
 		else
 			hu_corner(x0, y + ph - 8, 1, -1, 18, tx || rx ? edge : hc.amber);
 	}
-	static char buf[64], up[64], call[24], name[32], loc[40], plain[HUD_ALT_MAX];
+	static char call[24], name[32], loc[40], plain[HUD_ALT_MAX];
 	sbuf_t b;
 	int ix = x0 + 10, iw = bw - 23, cy = y + 14;
 	const char *ab = i ? "B" : "A";
@@ -1199,8 +1202,8 @@ static void hud_dual_pane(const radio_view_t *v, const ui_state_t *s, int i, int
 	else
 		hu_tag(ix, cy - 8, 20, 16, ab, 0, hc.dim, hc.dim);
 	int nx = ix + 26;
-	dual_name(s, i, buf, sizeof buf);
-	hud_upper(up, sizeof up, buf);
+	dual_name(s, i, hud_wa, sizeof hud_wa);
+	hud_upper(hud_wb, sizeof hud_wb, hud_wa);
 	int sw = 50, sx = ix + iw - sw;
 	if (tx)
 		hu_tag(sx, cy - 8, sw, 16, "TX", hc.tx, 0, hc.white);
@@ -1208,7 +1211,7 @@ static void hud_dual_pane(const radio_view_t *v, const ui_state_t *s, int i, int
 		hu_tag(sx, cy - 8, sw, 16, "RX", hc.rx, 0, hc.ink);
 	else
 		hu_tag(sx, cy - 8, sw, 16, "STBY", 0, hc.dim, hc.dim);
-	hud_text(14, nx, cy, up, sel ? hc.white : hc.dim, HL, sx - 6 - nx);
+	hud_text(14, nx, cy, hud_wb, sel ? hc.white : hc.dim, HL, sx - 6 - nx);
 	int mw = 70, tw = iw - mw - 4;
 	hu_ruler(ix, y + 29, tw);
 	if (rx) {
@@ -1229,15 +1232,15 @@ static void hud_dual_pane(const radio_view_t *v, const ui_state_t *s, int i, int
 		hud_text(24, ix, y + 46, call, hc.rx, HL, tw);
 		hud_text(14, ix, y + 68, name, hc.white, HL, tw);
 	} else if (tx) {
-		hud_upper(up, sizeof up, sending_data(v) ? TR(STATE_SENDING, "SENDING") : TR(STATE_TALKING, "TALKING"));
-		hud_text(18, ix, y + 46, up, hc.tx, HL, tw);
-		hud_upper(up, sizeof up, p->target);
-		hud_text(14, ix, y + 68, up, hc.white, HL, tw);
+		hud_upper(hud_wb, sizeof hud_wb, sending_data(v) ? TR(STATE_SENDING, "SENDING") : TR(STATE_TALKING, "TALKING"));
+		hud_text(18, ix, y + 46, hud_wb, hc.tx, HL, tw);
+		hud_upper(hud_wb, sizeof hud_wb, p->target);
+		hud_text(14, ix, y + 68, hud_wb, hc.white, HL, tw);
 	} else {
-		hud_upper(up, sizeof up, p->target[0] ? p->target : p->detail);
-		hud_text(18, ix, y + 46, up, sel ? hc.white : hc.dim, HL, tw);
-		hud_upper(up, sizeof up, p->target[0] ? p->detail : p->zone);
-		hud_text(11, ix, y + 66, up, hc.dim, HL, tw);
+		hud_upper(hud_wb, sizeof hud_wb, p->target[0] ? p->target : p->detail);
+		hud_text(18, ix, y + 46, hud_wb, sel ? hc.white : hc.dim, HL, tw);
+		hud_upper(hud_wb, sizeof hud_wb, p->target[0] ? p->detail : p->zone);
+		hud_text(11, ix, y + 66, hud_wb, hc.dim, HL, tw);
 	}
 	gfx_fill(ix, y + ph - 34, tw, 1, hc.line);
 	if (rx && loc[0]) {
@@ -1246,9 +1249,9 @@ static void hud_dual_pane(const radio_view_t *v, const ui_state_t *s, int i, int
 		hud_text(14, ix + 11, y + ph - 21, loc, hc.white, HL, iw - 11);	// under the meter too
 	} else {
 		uint32_t hz = tx && v->ch.tx_hz ? v->ch.tx_hz : p->rx_hz;
-		sb_init(&b, buf, sizeof buf);
+		sb_init(&b, hud_wa, sizeof hud_wa);
 		sb_freq(&b, hz);
-		hud_text(14, ix, y + ph - 21, buf, tx ? hc.tx : sel ? hc.prim : hc.dim, HL, tw * 2 / 3);
+		hud_text(14, ix, y + ph - 21, hud_wa, tx ? hc.tx : sel ? hc.prim : hc.dim, HL, tw * 2 / 3);
 		hud_text(11, ix + tw, y + ph - 21, ui_mode_name(p->mode), hc.dim, HR, tw / 3);
 	}
 	hu_signal(ix + iw - mw / 2 + 2, y + 30 + (ph - 34) / 2 - (rx && loc[0] ? 6 : 0), 25, 5, tx, rx, p->rssi_dbm, "", false);
@@ -3307,14 +3310,13 @@ static int hud_power_level(const char *up)
 static void hud_quick_cell(int i, int x, int y, int cw, int ch, const radio_view_t *v, const ui_state_t *s, bool gauge)
 {
 	char label[64], value[24];
-	static char up[64], shown[32];
 	bool ok = ui_quick_tile(i, v, s, label, sizeof label, value, sizeof value);
 	bool focus = i == s->quick_focus, edit = focus && s->quick_edit;
 	color_t face = focus ? hc.amber : hc.panel;
 	color_t fg = focus ? hc.ink : ok ? hc.white : hc.line;
 	hu_panel(x, y, cw, ch, 8, HU_TR | HU_BL, face, focus ? hc.white : ok ? hc.dim : hc.line, focus ? 2 : 1);
 	const char *nm = label[0] >= '0' && label[0] <= '9' ? label + 1 : label;
-	hud_upper(up, sizeof up, nm);
+	hud_upper(hud_wa, sizeof hud_wa, nm);
 	int ix = x + 8, iw = cw - 19;
 	gfx_fill(ix, y + 8, 3, 9, focus ? hc.ink : hc.prim);
 	int kw = 0;
@@ -3322,28 +3324,28 @@ static void hud_quick_cell(int i, int x, int y, int cw, int ch, const radio_view
 		char d[2] = { label[0], 0 };
 		kw = hud_text(11, ix + iw, y + 12, d, focus ? hc.ink : hc.line, HR, 14) + 4;
 	}
-	hud_text(11, ix + 7, y + 12, up, focus ? hc.ink : hc.dim, HL, iw - 7 - kw);
+	hud_text(11, ix + 7, y + 12, hud_wa, focus ? hc.ink : hc.dim, HL, iw - 7 - kw);
 	sbuf_t b;
-	sb_init(&b, shown, sizeof shown);
+	sb_init(&b, hud_wb, sizeof hud_wb);
 	if (edit)
 		sb_chr(&b, '<');
 	sb_str(&b, value);
 	if (edit)
 		sb_chr(&b, '>');
-	hud_upper(up, sizeof up, shown);
+	hud_upper(hud_wa, sizeof hud_wa, hud_wb);
 	if (gauge) {
-		int lv = hud_power_level(up), gx = ix, gy = y + ch - 16;
+		int lv = hud_power_level(hud_wa), gx = ix, gy = y + ch - 16;
 		for (int k = 0; k < 3; k++) {
 			int sw = (iw - 8) / 3;
 			gfx_fill(gx + k * (sw + 4), gy - k * 3, sw, 7 + k * 3, k < lv ? (focus ? hc.ink : hc.rx) : hc.line);
 		}
-		hud_text(14, ix, y + ch / 2 + 0, up, fg, HL, iw);
+		hud_text(14, ix, y + ch / 2 + 0, hud_wa, fg, HL, iw);
 		return;
 	}
-	hud_text(ch > 52 ? 24 : 18, ix, y + ch / 2 + 7, up, fg, HL, iw);
+	hud_text(ch > 52 ? 24 : 18, ix, y + ch / 2 + 7, hud_wa, fg, HL, iw);
 }
 
-static bool hud_quick(const radio_view_t *v, const ui_state_t *s)
+static bool __attribute__((noinline)) hud_quick(const radio_view_t *v, const ui_state_t *s)
 {
 	if (hud_active() && hud_small())
 		return hsm_quick(v, s);	// in either look
