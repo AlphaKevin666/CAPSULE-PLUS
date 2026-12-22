@@ -64918,7 +64918,7 @@ index ad379c3..348e299 100644
  	ui_draw_banner(&ui_st);
  }
 diff --git a/core/ui/ui_menus.c b/core/ui/ui_menus.c
-index c4be1fe..654119f 100644
+index c4be1fe..815c9db 100644
 --- a/core/ui/ui_menus.c
 +++ b/core/ui/ui_menus.c
 @@ -1,6 +1,7 @@
@@ -70129,11 +70129,7 @@ index c4be1fe..654119f 100644
 +
 +#if CONFIG_CHANNEL_EDIT
 +static char morse_message[CODEPLUG_NAME_LEN + 1u];
- 
--// Every tool keeps its number on every radio and build, so a key path (OK 6 7: Diagnostics; tests/hil/test_ui.py and the
--// user guide) is the same everywhere. The one a radio may not have (Battery) is last, so no radio has a gap; a build
--// without diagnostics skips 7
--enum { T_SCAN, T_POSITION, T_HOTSPOT, T_USB_NET, T_SFR, T_ROAM, T_DIAG, T_APRS, T_BATTERY, T_ZONE_OFFER, T_COUNT };
++
 +static void morse_play_text(void)
 +{
 +	if (*morse_message != '\0' &&
@@ -70141,28 +70137,32 @@ index c4be1fe..654119f 100644
 +		ui_toast(TR(MORSE_TOOL_PLAY_FAILED, "Couldn't play Morse message"));
 +}
  
--// A tool this build or radio doesn't have is left out of the list (Battery, Supply on a radio that measures its DC
--// input instead, is left out where the radio measures neither)
--static bool tool_shown(uint16_t i)
+-// Every tool keeps its number on every radio and build, so a key path (OK 6 7: Diagnostics; tests/hil/test_ui.py and the
+-// user guide) is the same everywhere. The one a radio may not have (Battery) is last, so no radio has a gap; a build
+-// without diagnostics skips 7
+-enum { T_SCAN, T_POSITION, T_HOTSPOT, T_USB_NET, T_SFR, T_ROAM, T_DIAG, T_APRS, T_BATTERY, T_ZONE_OFFER, T_COUNT };
 +static void morse_send_text(void)
- {
--#if CONFIG_ZONE_SHARE
--	if (i == T_ZONE_OFFER)
--		return offer_waiting();	// 0 on the keypad: only while another radio's zone waits
++{
 +	if (*morse_message != '\0' &&
 +	    !radio_req_cw_send_text(morse_message, (uint8_t)strlen(morse_message), morse_speed, morse_pitch))
 +		ui_toast(TR(MORSE_TOOL_SEND_FAILED, "Couldn't send Morse message"));
 +}
- #endif
--	return (i != T_DIAG || CONFIG_DIAG) && (i != T_BATTERY || board_volts() != BOARD_VOLTS_NONE) &&
--	       i != T_ZONE_OFFER;
-+
++#endif
+ 
+-// A tool this build or radio doesn't have is left out of the list (Battery, Supply on a radio that measures its DC
+-// input instead, is left out where the radio measures neither)
+-static bool tool_shown(uint16_t i)
 +bool ui_morse_tx_confirm(uint8_t screen, uint16_t focus)
-+{
+ {
+-#if CONFIG_ZONE_SHARE
+-	if (i == T_ZONE_OFFER)
+-		return offer_waiting();	// 0 on the keypad: only while another radio's zone waits
 +#if CONFIG_CHANNEL_EDIT
 +	if (screen == SCR_TEXT && text_done == morse_send_text)
 +		return true;
-+#endif
+ #endif
+-	return (i != T_DIAG || CONFIG_DIAG) && (i != T_BATTERY || board_volts() != BOARD_VOLTS_NONE) &&
+-	       i != T_ZONE_OFFER;
 +	return screen == SCR_MORSE && morse_edit == 0 && focus >= MORSE_SEND_CQ && focus <= MORSE_SEND_73;
  }
  
@@ -70834,11 +70834,15 @@ index c4be1fe..654119f 100644
  #endif
  };
  static const set_item_t s_connections[] = {
-@@ -6714,14 +10715,29 @@ static const set_item_t s_keys[] = {
+@@ -6712,16 +10713,31 @@ static const set_item_t s_keys[] = {
+ 	KEY_ROWS(0), KEY_ROWS(1), KEY_ROWS(2), KEY_ROWS(3), KEY_ROWS(4), KEY_ROWS(5), KEY_ROWS(6), KEY_ROWS(7),
+ 	KEY_ROWS(8),
  #endif
- };
- static const set_item_t s_my_radio[] = {
+-};
+-static const set_item_t s_my_radio[] = {
 -	ACTION(TRN(SET_ROW_DMR_ID_AND_NAME, "DMR ID and name"), "callsign", SA_MY_RADIO),
++};
++static const set_item_t s_my_radio[] = {
 +	ACTION(TRN(SET_ROW_DMR_ID_NAME_SPLASH, "DMR ID, name, splash"), "callsign boot inicio arranque", SA_MY_RADIO),
 +	ACTION(TRN(TITLE_RESTRICTED, "Restricted Mode"), "kid child simple lock favorites pin", SA_RESTRICTED),
 +#if CONFIG_STARTUP_PIN
@@ -71481,7 +71485,7 @@ index c4be1fe..654119f 100644
  static const ui_scr_def_t volume_screen = {
  	.name = "volume", .flags = SF_FIELD, .key = ui_volume_key, .draw = ui_volume_draw,
  };
-@@ -7682,23 +12049,327 @@ static const ui_scr_def_t cpf_screen = {
+@@ -7682,23 +12049,318 @@ static const ui_scr_def_t cpf_screen = {
  	.count = cpf_count, .item = cpf_item, .select = cpf_select, .body = cpf_body,
  };
  
@@ -71506,11 +71510,7 @@ index c4be1fe..654119f 100644
 +	*n = len > 0 ? (uint8_t)((unsigned)len / WX_ROOM_BYTES) : 0;
 +	return buf;
 +}
-+
-+static uint8_t *wx_rooms(uint8_t *n)
-+{
-+	return wx_rooms_into((uint8_t *)&zone_scratch, n);
-+}
++#define wx_rooms(n) wx_rooms_into((uint8_t *)&zone_scratch, (n))
 +
 +static uint32_t wx_room_id(const uint8_t *e)
 +{
@@ -71531,10 +71531,8 @@ index c4be1fe..654119f 100644
 +uint8_t *ui_svc_wx_rooms_buf(void);
 +_Static_assert(WX_ROOMS_MAX * WX_ROOM_BYTES == CODEPLUG_WX_ROOMS_BYTES, "the rooms record");
 +
-+static bool wx_rooms_save(const uint8_t *buf, uint8_t n)	// false: another write is under way, try again
-+{
-+	return ui_svc_wx_rooms_save(buf, (uint16_t)(n * WX_ROOM_BYTES));
-+}
++// false: another write is under way, try again
++#define wx_rooms_save(buf, n) ui_svc_wx_rooms_save((buf), (uint16_t)((n) * WX_ROOM_BYTES))
 +
 +// A room the node says we're in: to the front (a favorite keeps its star)
 +static bool wx_remember(uint32_t room, const char *name)	// false: not saved yet, the next tick tries again
@@ -71688,10 +71686,7 @@ index c4be1fe..654119f 100644
 +		if (hold) {
 +			buf[k * WX_ROOM_BYTES + 4] ^= WX_FAV;
 +			bool fav = buf[k * WX_ROOM_BYTES + 4] & WX_FAV;
-+			if (!wx_rooms_save(buf, n))
-+				ui_toast(TR(STORE_BUSY, "Busy saving: try again"));
-+			else
-+				ui_toast(fav ? "Favorite room" : "Not a favorite");
++			ui_toast(!wx_rooms_save(buf, n) ? "Busy: try again" : fav ? "Favorite" : "Not a favorite");
 +			ui_dirty();
 +			return;
 +		}
@@ -71813,7 +71808,7 @@ index c4be1fe..654119f 100644
  	[SCR_CP_FOREIGN] = &cpf_screen,
  #if DATA_IDS
  	[SCR_DATA_SERVICES] = &ds_screen,
-@@ -7733,6 +12404,27 @@ const ui_scr_def_t *const ui_scr[SCR_COUNT] = {
+@@ -7733,6 +12395,27 @@ const ui_scr_def_t *const ui_scr[SCR_COUNT] = {
  #endif
  #if CONFIG_GPS_SKY
  	[SCR_GPS] = &ui_gps_screen,
