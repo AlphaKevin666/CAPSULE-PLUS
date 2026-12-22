@@ -503,6 +503,21 @@ static bool hud_wx_key(const radio_view_t *v)
 #endif
 }
 
+#if CONFIG_YSF
+// "WX <room>" for Home. Its own function, kept out of line: the node's view is only on the stack while it runs, not
+// under the drawing calls that set the UI task's stack size
+static __attribute__((noinline)) void hud_wx_room(sbuf_t *b)
+{
+	radio_ysf_wx_view_t wx;
+	ui_svc_ysf_wx_info(&wx);
+	sb_str(b, "WX ");
+	if (wx.name[0])
+		sb_str(b, wx.name);
+	else
+		sb_u32(b, wx.room, 5);
+}
+#endif
+
 static bool hud_ring_on;	// Settings > Display > Transmit timer ring (set by hud_strip, which every screen draws first)
 
 // The signal meter with its reading in the middle: the S unit and dBm, TX and the power level, or "--". With the
@@ -825,13 +840,7 @@ static __attribute__((unused)) bool hud_air_lines(const radio_view_t *v, char *l
 		hud_trim_copy(l1, n1, live && v->ysf.dest[0] ? v->ysf.dest : v->ysf.talk);
 		sb_init(&b, l2, n2);
 		if (!live && v->ysf.wx_state == RADIO_WX_LINKED) {	// WIRES-X: the room the node is in
-			radio_ysf_wx_view_t wx;
-			ui_svc_ysf_wx_info(&wx);
-			sb_str(&b, "WX ");
-			if (wx.name[0])
-				sb_str(&b, wx.name);
-			else
-				sb_u32(&b, wx.room, 5);
+			hud_wx_room(&b);
 		} else {
 			sb_str(&b, "DG-ID ");
 			sb_u32(&b, live ? v->ysf.dgid : v->ysf.tx_dgid, 2);

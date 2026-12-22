@@ -15970,7 +15970,7 @@ index 07cc4e3..8612d85 100644
  
  // Whether an entry before the one at end has key k
 diff --git a/core/codeplug/codeplug_kv.h b/core/codeplug/codeplug_kv.h
-index 78baf20..fdc2b03 100644
+index 78baf20..e8aed20 100644
 --- a/core/codeplug/codeplug_kv.h
 +++ b/core/codeplug/codeplug_kv.h
 @@ -24,6 +24,9 @@
@@ -15997,9 +15997,9 @@ index 78baf20..fdc2b03 100644
 +// Capsule: a zone's Visual style, records 0x7E00-0x7EFF: the style (UI_STYLE_* + 1), then the zone's name
 +#define CODEPLUG_KEY_ZONE_STYLE	0x7E00u
 +// Capsule+: WIRES-X rooms, recent and favorite (ui_menus.c): up to WX_ROOMS_MAX entries of WX_ROOM_BYTES, newest
-+// first: the room ID (u32 LE), flags (bit 0 favorite), the room's name (15 bytes, zero padded)
++// first: the room ID (u32 LE), flags (bit 0 favorite), the room's name (11 bytes, zero padded)
 +#define CODEPLUG_KEY_WX_ROOMS	0x7C00u
-+#define CODEPLUG_WX_ROOMS_BYTES	120u	// the record at most: 6 rooms of 20 bytes
++#define CODEPLUG_WX_ROOMS_BYTES	80u	// the record at most: 5 rooms of 16 bytes
 +#define CODEPLUG_KEY_BUDDY	0x7D00u		// Capsule Buddies: kind, ID (u32 LE), label (0x7D00-0x7D0F)
 +#define CODEPLUG_KEY_P25_LIST 0x1F00u	// optional P25 members 33 through 64, one record per RX list
 +
@@ -64918,7 +64918,7 @@ index ad379c3..348e299 100644
  	ui_draw_banner(&ui_st);
  }
 diff --git a/core/ui/ui_menus.c b/core/ui/ui_menus.c
-index c4be1fe..ef0d2b6 100644
+index c4be1fe..654119f 100644
 --- a/core/ui/ui_menus.c
 +++ b/core/ui/ui_menus.c
 @@ -1,6 +1,7 @@
@@ -71481,7 +71481,7 @@ index c4be1fe..ef0d2b6 100644
  static const ui_scr_def_t volume_screen = {
  	.name = "volume", .flags = SF_FIELD, .key = ui_volume_key, .draw = ui_volume_draw,
  };
-@@ -7682,23 +12049,324 @@ static const ui_scr_def_t cpf_screen = {
+@@ -7682,23 +12049,327 @@ static const ui_scr_def_t cpf_screen = {
  	.count = cpf_count, .item = cpf_item, .select = cpf_select, .body = cpf_body,
  };
  
@@ -71491,9 +71491,9 @@ index c4be1fe..ef0d2b6 100644
 +// ---- Capsule+: recent and favorite rooms, kept in the codeplug settings area (no RAM of their own: read into the
 +// render scratch when needed). A room joins the list when the node says it's connected; favorites stay, the oldest
 +// other room goes when the list is full. Shown under the WIRES-X rows, favorites first
-+#define WX_ROOMS_MAX	6u
-+#define WX_ROOM_BYTES	20u
-+#define WX_NAME_BYTES	15u
++#define WX_ROOMS_MAX	5u
++#define WX_ROOM_BYTES	16u
++#define WX_NAME_BYTES	11u
 +#define WX_FAV		0x01u
 +
 +_Static_assert(sizeof(zone_t) >= WX_ROOMS_MAX * WX_ROOM_BYTES, "the rooms fit the zone scratch");
@@ -71528,6 +71528,7 @@ index c4be1fe..ef0d2b6 100644
 +}
 +
 +bool ui_svc_wx_rooms_save(const uint8_t *buf, uint16_t len);	// ui_svc_storage.c: on the housekeeping task
++uint8_t *ui_svc_wx_rooms_buf(void);
 +_Static_assert(WX_ROOMS_MAX * WX_ROOM_BYTES == CODEPLUG_WX_ROOMS_BYTES, "the rooms record");
 +
 +static bool wx_rooms_save(const uint8_t *buf, uint8_t n)	// false: another write is under way, try again
@@ -71540,7 +71541,9 @@ index c4be1fe..ef0d2b6 100644
 +{
 +	if (room == 0 || room > YSF_WX_ID_MAX)
 +		return true;
-+	uint8_t store[WX_ROOMS_MAX * WX_ROOM_BYTES];	// from the UI tick, not a draw: room on the stack here
++	uint8_t *store = ui_svc_wx_rooms_buf();	// the write job's own buffer: no RAM or stack of ours
++	if (store == NULL)
++		return false;
 +	uint8_t n, *buf = wx_rooms_into(store, &n), flags = 0;
 +	for (uint8_t k = 0; k < n; k++) {
 +		if (wx_room_id(buf + k * WX_ROOM_BYTES) == room) {
@@ -71810,7 +71813,7 @@ index c4be1fe..ef0d2b6 100644
  	[SCR_CP_FOREIGN] = &cpf_screen,
  #if DATA_IDS
  	[SCR_DATA_SERVICES] = &ds_screen,
-@@ -7733,6 +12401,27 @@ const ui_scr_def_t *const ui_scr[SCR_COUNT] = {
+@@ -7733,6 +12404,27 @@ const ui_scr_def_t *const ui_scr[SCR_COUNT] = {
  #endif
  #if CONFIG_GPS_SKY
  	[SCR_GPS] = &ui_gps_screen,
@@ -78704,7 +78707,7 @@ index 5649533..c1deea5 100644
  	case UI_SET_BCAST_STEP:
  		rs.bcast_step = value == 100 ? RADIO_BCAST_STEP_100 : RADIO_BCAST_STEP_200_ODD;
 diff --git a/core/ui/ui_svc_storage.c b/core/ui/ui_svc_storage.c
-index a6c94fe..311a6bc 100644
+index a6c94fe..e968118 100644
 --- a/core/ui/ui_svc_storage.c
 +++ b/core/ui/ui_svc_storage.c
 @@ -1,5 +1,6 @@
@@ -79199,7 +79202,7 @@ index a6c94fe..311a6bc 100644
  
  // A codeplug write as a storage job, or held for the question
  static bool cp_post(void (*fn)(void *ctx))
-@@ -881,6 +1177,141 @@ bool ui_svc_codeplug_answer(uint8_t answer)
+@@ -881,6 +1177,149 @@ bool ui_svc_codeplug_answer(uint8_t answer)
  	return storage_job_post(cp_answer_job, (void *)(uintptr_t)answer);	// the answer in ctx: no RAM of its own
  }
  
@@ -79293,6 +79296,7 @@ index a6c94fe..311a6bc 100644
 +#if CONFIG_YSF
 +// Capsule+: the WIRES-X recent and favorite rooms (ui_menus.c), written on the housekeeping task like any codeplug write.
 +// The bytes ride in the job struct (no RAM of their own): one job at a time
++_Static_assert(CODEPLUG_WX_ROOMS_BYTES <= sizeof(channel_t), "the rooms ride in the job struct without growing it");
 +static void wx_rooms_job(void *ctx)
 +{
 +	(void)ctx;
@@ -79302,11 +79306,18 @@ index a6c94fe..311a6bc 100644
 +		save_failed(TRN(STORE_ERR_CODEPLUG_WRITE, "Couldn't write the codeplug: not saved"));
 +}
 +
++// The job's buffer to fill (CODEPLUG_WX_ROOMS_BYTES), NULL while another write is under way; then ..._save
++uint8_t *ui_svc_wx_rooms_buf(void)
++{
++	return job_busy() ? NULL : job.wx_rooms;
++}
++
 +bool ui_svc_wx_rooms_save(const uint8_t *buf, uint16_t len)
 +{
 +	if (len > CODEPLUG_WX_ROOMS_BYTES || job_busy())
 +		return false;
-+	memcpy(job.wx_rooms, buf, len);
++	if (buf != job.wx_rooms)
++		memcpy(job.wx_rooms, buf, len);
 +	job.temp = len;
 +	return storage_job_post(wx_rooms_job, NULL);
 +}
@@ -79341,7 +79352,7 @@ index a6c94fe..311a6bc 100644
  #if CONFIG_DMR
  // The radio's own DMR ID, written into the codeplug (Settings > My radio): the radio core takes it when
  // codeplug_serial() changes, and a CPS read shows it
-@@ -972,60 +1403,139 @@ static channel_t job_ch;	// the job's working copy of the stored channel
+@@ -972,60 +1411,139 @@ static channel_t job_ch;	// the job's working copy of the stored channel
  // A plain channel in P25 (the VFO, a mode changed for now) made a stored P25 channel from the radio's P25 settings
  // (p25-codeplug.md 2.3): its NACs, the squelch, the talk target's stored contact (none: talk group 1), talkaround
  // on or automatic; the NACs and squelch from conv instead when given (the channel editor's). Uses job_ch
@@ -79493,7 +79504,7 @@ index a6c94fe..311a6bc 100644
  		return true;
  	}
  #endif
-@@ -1034,6 +1544,119 @@ static bool air_save_now(uint16_t number, const channel_t *ch, bool *ok)
+@@ -1034,6 +1552,119 @@ static bool air_save_now(uint16_t number, const channel_t *ch, bool *ok)
  	return false;
  }
  
@@ -79613,7 +79624,7 @@ index a6c94fe..311a6bc 100644
  // Power, bandwidth, tones, mode, color code and timeslot go into the channel; the squelch is radio-wide (the default
  // squelch preference). The radio core re-reads the channel (codeplug_serial), and the clear makes the remaining
  // flags follow the new values
-@@ -1058,11 +1681,17 @@ static void save_channel_job(void *ctx)
+@@ -1058,11 +1689,17 @@ static void save_channel_job(void *ctx)
  		job_ch.color_code = job.now.color_code;
  	if (job.temp & RADIO_TEMP_TS)
  		job_ch.timeslot = job.now.timeslot;
@@ -79634,7 +79645,7 @@ index a6c94fe..311a6bc 100644
  		return;
  	}
  	if (job.temp & RADIO_TEMP_SQUELCH) {
-@@ -1085,6 +1714,23 @@ static bool take_channel(void)
+@@ -1085,6 +1722,23 @@ static bool take_channel(void)
  	}
  	job.channel = ui_svc_view.channel_number;
  	job.temp = ui_svc_view.temp;
@@ -79658,7 +79669,7 @@ index a6c94fe..311a6bc 100644
  	job.power = ui_svc_view.power;
  	job.squelch = ui_svc_view.squelch;
  	job.now = ui_svc_view.ch;
-@@ -1096,37 +1742,76 @@ bool ui_svc_save_channel(void)
+@@ -1096,37 +1750,76 @@ bool ui_svc_save_channel(void)
  	return take_channel() && cp_post(save_channel_job);
  }
  
@@ -79690,11 +79701,11 @@ index a6c94fe..311a6bc 100644
  #if CONFIG_NXDN
 -	nxdn = plain ? ch->mode == RADIO_MODE_NXDN : ch->kind == CODEPLUG_KIND_NXDN;
 +	nxdn = plain ? ch->mode == RADIO_MODE_NXDN : nxdn_cp_kind(ch->kind);
-+#endif
-+#if CONFIG_YSF
-+	ysf = plain ? ch->mode == RADIO_MODE_YSF : ch->kind == CODEPLUG_KIND_YSF;
  #endif
 -	if (!p25 && !nxdn)
++#if CONFIG_YSF
++	ysf = plain ? ch->mode == RADIO_MODE_YSF : ch->kind == CODEPLUG_KIND_YSF;
++#endif
 +	if (!p25 && !nxdn && !ysf && !m17)
  		return false;
  	if (!plain && from != 0 && from != number && codeplug_set_channel(number, ch))
@@ -79708,7 +79719,7 @@ index a6c94fe..311a6bc 100644
  	if (nxdn)
 -		*ok = plain ? nxdn_save_now(number, ch, &conv->nxdn) : nxdn_conv_save(number, ch, &conv->nxdn);
 +		*ok = plain ? nxdn_save_now(number, ch, &conv->nxdn, own) : nxdn_conv_save(number, ch, &conv->nxdn);
- #endif
++#endif
 +#if CONFIG_YSF
 +	if (ysf)
 +		*ok = plain ? ysf_save_now(number, ch, &conv->ysf, own) : ysf_conv_save(number, ch, &conv->ysf);
@@ -79716,7 +79727,7 @@ index a6c94fe..311a6bc 100644
 +#if CONFIG_M17
 +	if (m17)
 +		*ok = plain ? m17_save_now(number, ch, &conv->m17) : m17_conv_save(number, ch, &conv->m17);
-+#endif
+ #endif
 +	(void)own;
  	return true;
  }
@@ -79743,7 +79754,7 @@ index a6c94fe..311a6bc 100644
  // The channel editor's whole channel (ui.md 2.1). Writing the channel in use drops its temporary changes: the radio
  // core re-reads it (codeplug_serial), and the edited values are what the user wants now. Whether it is the channel in
  // use is decided here on the UI task: the job runs on the housekeeping task, which must not touch ui_svc_view. A copy
-@@ -1138,10 +1823,16 @@ static void write_channel_job(void *ctx)
+@@ -1138,10 +1831,16 @@ static void write_channel_job(void *ctx)
  	bool ok = false;
  	uint16_t from = (uint16_t)job.id;
  	bool done = false;
@@ -79751,19 +79762,19 @@ index a6c94fe..311a6bc 100644
 -	done = job.air_set && air_conv_save(job.channel, from, &job.now, &job.air, &ok);
 +#if CONFIG_P25 || CONFIG_NXDN || CONFIG_YSF || CONFIG_DSTAR
 +	done = job.air_set && air_conv_save(job.channel, from, &job.now, &job.air, job.air_own, &ok);
- #endif
--	if (!done && !air_save_now(job.channel, &job.now, &ok))
++#endif
 +#if CONFIG_AM_RX || CONFIG_MONITOR_SCAN
 +	if (!done && (job.now.kind == CODEPLUG_KIND_AM || job.now.kind == CODEPLUG_KIND_AUTO)) {
 +		ok = rx_kind_save(job.channel, &job.now, from);
 +		done = true;
 +	}
-+#endif
+ #endif
+-	if (!done && !air_save_now(job.channel, &job.now, &ok))
 +	if (!done && !air_save_now(job.channel, from, &job.now, &ok))
  		ok = codeplug_set_channel(job.channel, &job.now) &&
  		     (job.now.kind == CODEPLUG_KIND_NONE || from == 0 || from == job.channel ||
  		      codeplug_tag_copy(from, job.channel, &job.now));
-@@ -1155,7 +1846,7 @@ static void write_channel_job(void *ctx)
+@@ -1155,7 +1854,7 @@ static void write_channel_job(void *ctx)
  }
  
  // conv: the block of a P25 or NXDN channel (the channel editor's), NULL: none given
@@ -79772,7 +79783,7 @@ index a6c94fe..311a6bc 100644
  {
  	if (number == 0 || number > CODEPLUG_CHANNELS_MAX || job_busy()) {
  		return false;
-@@ -1165,8 +1856,9 @@ static bool write_channel_post(uint16_t number, const channel_t *ch, uint16_t fr
+@@ -1165,8 +1864,9 @@ static bool write_channel_post(uint16_t number, const channel_t *ch, uint16_t fr
  	job.temp = !ui_svc_view.vfo && ui_svc_view.channel_number == number && ui_svc_view.temporary;	// here: drop the temporary changes after it
  	job.now = *ch;
  	job.id = from;
@@ -79783,7 +79794,7 @@ index a6c94fe..311a6bc 100644
  	if (conv != NULL)
  		job.air = *(const ui_air_conv_t *)conv;
  #else
-@@ -1177,13 +1869,18 @@ static bool write_channel_post(uint16_t number, const channel_t *ch, uint16_t fr
+@@ -1177,13 +1877,18 @@ static bool write_channel_post(uint16_t number, const channel_t *ch, uint16_t fr
  
  bool ui_svc_write_channel(uint16_t number, const channel_t *ch, uint16_t from)
  {
@@ -79805,7 +79816,7 @@ index a6c94fe..311a6bc 100644
  }
  #endif
  
-@@ -1339,7 +2036,7 @@ static void factory_reset_job(void *ctx)
+@@ -1339,7 +2044,7 @@ static void factory_reset_job(void *ctx)
  	(void)ctx;
  	settings_t *st = settings_begin();
  	settings_defaults(st);	// cp_flags too: "Use anyway" doesn't outlive a reset
@@ -79814,7 +79825,7 @@ index a6c94fe..311a6bc 100644
  	settings_end(hal_millis());
  	codeplug_accept(false);
  	bool saved = settings_flush();
-@@ -1525,3 +2222,288 @@ static bool key_set(uint8_t id, int32_t value)
+@@ -1525,3 +2230,288 @@ static bool key_set(uint8_t id, int32_t value)
  	return true;
  }
  #endif
@@ -107506,7 +107517,7 @@ index 6ae3198..d8b01d7 100644
  	// Behavior knobs
  	bool refuse_tx;		// tx_begin returns false
 diff --git a/tests/host/sim/ui_sim.c b/tests/host/sim/ui_sim.c
-index 40f5f8b..fe148cd 100644
+index 40f5f8b..f4e5d4b 100644
 --- a/tests/host/sim/ui_sim.c
 +++ b/tests/host/sim/ui_sim.c
 @@ -1,6 +1,8 @@
@@ -108182,7 +108193,7 @@ index 40f5f8b..fe148cd 100644
  bool storage_job_busy(void) { return false; }
  bool storage_job_post(storage_job_fn fn, void *ctx) { fn(ctx); return true; }
  void codeplug_kv_begin(codeplug_kv_cursor_t *c, uint16_t lo, uint16_t hi)
-@@ -1600,14 +2040,22 @@ bool codeplug_kv_set(uint16_t key, const void *value, uint16_t len)
+@@ -1600,14 +2040,24 @@ bool codeplug_kv_set(uint16_t key, const void *value, uint16_t len)
  	for (unsigned i = 0; i < 24u; i++)
  		if (sim_kv[i].key == key || sim_kv[i].key == 0) {
  			sim_kv[i].key = key;
@@ -108195,6 +108206,8 @@ index 40f5f8b..fe148cd 100644
  	return false;
  }
 +#if CONFIG_YSF
++static uint8_t sim_wx_rooms[80];
++uint8_t *ui_svc_wx_rooms_buf(void) { return sim_wx_rooms; }
 +bool ui_svc_wx_rooms_save(const uint8_t *buf, uint16_t len)
 +{
 +	return len ? codeplug_kv_set(0x7C00u, buf, len) : codeplug_kv_remove(0x7C00u);
@@ -108206,7 +108219,7 @@ index 40f5f8b..fe148cd 100644
  	for (unsigned i = 0; i < 24u; i++)
  		if (sim_kv[i].key == key)
  			sim_kv[i].key = 0;
-@@ -1697,12 +2145,179 @@ uint8_t ui_svc_vfo_copy(const radio_view_t *v)
+@@ -1697,12 +2147,179 @@ uint8_t ui_svc_vfo_copy(const radio_view_t *v)
  	sim_vfo(true);
  	return VFO_COPY_OK;
  }
@@ -108390,7 +108403,7 @@ index 40f5f8b..fe148cd 100644
  		if (!down) {
  			view.dmr.hear_all_latch = !view.dmr.hear_all_latch;
  			view.dmr.hear_all = view.dmr.hear_all_latch;
-@@ -1712,6 +2327,11 @@ void radio_req_monitor(bool down)
+@@ -1712,6 +2329,11 @@ void radio_req_monitor(bool down)
  	}
  	changed();
  }
@@ -108402,7 +108415,7 @@ index 40f5f8b..fe148cd 100644
  void radio_req_power(int8_t dir)
  {
  	to_selected();
-@@ -1729,6 +2349,11 @@ void radio_req_squelch(int8_t dir)
+@@ -1729,6 +2351,11 @@ void radio_req_squelch(int8_t dir)
  		set_temp(RADIO_TEMP_SQUELCH);
  	changed();
  }
@@ -108414,7 +108427,7 @@ index 40f5f8b..fe148cd 100644
  void radio_req_clear_temporary(void)
  {
  	to_selected();
-@@ -1757,6 +2382,21 @@ static void retune(void)
+@@ -1757,6 +2384,21 @@ static void retune(void)
  	}
  }
  void radio_req_bandwidth(radio_bw_t bw) { retune(); view.ch.bw = bw; if (!view.vfo) set_temp(RADIO_TEMP_BW); changed(); }
@@ -108436,7 +108449,7 @@ index 40f5f8b..fe148cd 100644
  void radio_req_tone(uint8_t which, subtone_t tone)
  {
  	retune();
-@@ -1770,11 +2410,15 @@ void radio_req_reply_cancel(void) { view.dmr.reply_active = false; reply_until =
+@@ -1770,11 +2412,15 @@ void radio_req_reply_cancel(void) { view.dmr.reply_active = false; reply_until =
  
  static void ptt(bool down)
  {
@@ -108454,7 +108467,7 @@ index 40f5f8b..fe148cd 100644
  			changed();
  			return;
  		}
-@@ -1791,6 +2435,7 @@ static void ptt(bool down)
+@@ -1791,6 +2437,7 @@ static void ptt(bool down)
  				view.dmr.reply_active = true;
  			}
  			view.dmr.state = RDMR_TX;
@@ -108462,7 +108475,7 @@ index 40f5f8b..fe148cd 100644
  			sim_rec.tx_id = view.dmr.target_id;
  			sim_rec.tx_private = view.dmr.target_private;
  		} else {
-@@ -1809,18 +2454,35 @@ static void ptt(bool down)
+@@ -1809,18 +2456,35 @@ static void ptt(bool down)
  }
  void radio_req_ptt(bool down) { ptt(down); }
  
@@ -108498,7 +108511,7 @@ index 40f5f8b..fe148cd 100644
  	if (group)
  		strcpy(view.dmr.call.dst_name, contact_name(dst, true));
  	strncpy(view.dmr.alias, alias != NULL ? alias : "", RADIO_ALIAS_MAX);
-@@ -1845,6 +2507,7 @@ static void rx_end(void)
+@@ -1845,6 +2509,7 @@ static void rx_end(void)
  	view.dmr.last_ms = now_ms;
  	view.state = RS_IDLE;
  	view.dmr.state = RDMR_IDLE;
@@ -108506,7 +108519,7 @@ index 40f5f8b..fe148cd 100644
  	view.dmr.alias[0] = 0;
  	view.last_rx_ms = now_ms;
  	// The reply window: PTT answers on their talkgroup (or them, privately)
-@@ -1865,8 +2528,6 @@ static uint16_t n_inbox;
+@@ -1865,8 +2530,6 @@ static uint16_t n_inbox;
  // The volume feature (a radio without a knob: the VOL key, Settings > Sound > Volume) only with the "softvol" token, so
  // the other screens look as on the radios with a knob
  static bool soft_volume;
@@ -108515,7 +108528,7 @@ index 40f5f8b..fe148cd 100644
  // P25 on this radio (UI_FEAT_P25: the VFO's mode tile offers it) only with the "p25" token; NXDN with "nxdn"
  static bool p25_radio;
  static bool nxdn_radio;
-@@ -1889,11 +2550,24 @@ static bool ref_trim;
+@@ -1889,11 +2552,24 @@ static bool ref_trim;
  // A volume knob the MCU reads (Settings > Key lock > Knob when locked) only with a "knob:<percent>" token
  static bool knob_radio;
  static bool vol_held;		// ui_svc_volume_hold: the radio ignores the volume knob
@@ -108541,7 +108554,7 @@ index 40f5f8b..fe148cd 100644
  	       ~(nxdn_radio ? 0 : UI_FEAT_NXDN);
  }
  // My radio's names (ui_svc_name_*): placeholders, as the user's own would be; a save writes at once
-@@ -2069,6 +2743,134 @@ bool ui_svc_dmr_color_code(uint8_t cc)
+@@ -2069,6 +2745,134 @@ bool ui_svc_dmr_color_code(uint8_t cc)
  	}
  	return true;
  }
@@ -108676,7 +108689,7 @@ index 40f5f8b..fe148cd 100644
  // The VFO's SFR role, as the radio core takes it (radio_sfr_channel): in force in DMR on one frequency
  bool ui_svc_vfo_sfr(uint8_t a)
  {
-@@ -2089,6 +2891,12 @@ bool ui_svc_mode(uint8_t mode)
+@@ -2089,6 +2893,12 @@ bool ui_svc_mode(uint8_t mode)
  	retune();
  	view.ch.mode = mode;
  	view.dmr.active = mode == RADIO_MODE_DMR;
@@ -108689,7 +108702,7 @@ index 40f5f8b..fe148cd 100644
  	if (view.vfo) {
  		vfo_mode = mode;
  		default_target();
-@@ -2098,6 +2906,72 @@ bool ui_svc_mode(uint8_t mode)
+@@ -2098,6 +2908,72 @@ bool ui_svc_mode(uint8_t mode)
  	}
  	return true;
  }
@@ -108762,7 +108775,7 @@ index 40f5f8b..fe148cd 100644
  bool ui_svc_hear_all(bool on)
  {
  	to_selected();
-@@ -2109,10 +2983,18 @@ bool ui_svc_hear_all(bool on)
+@@ -2109,10 +2985,18 @@ bool ui_svc_hear_all(bool on)
  bool ui_svc_privacy(bool on)
  {
  	view.dmr.privacy = on && view.dmr.active;
@@ -108781,7 +108794,7 @@ index 40f5f8b..fe148cd 100644
  bool ui_svc_vox(bool on)
  {
  	view.vox_on = on && view.ch.mode == RADIO_MODE_FM;
-@@ -2133,6 +3015,7 @@ bool ui_svc_save_channel(void)
+@@ -2133,6 +3017,7 @@ bool ui_svc_save_channel(void)
  bool ui_svc_scan(bool on)
  {
  	view.scan = on ? (view.vfo ? 2 : 1) : 0;	// scan_kind_t: zone, VFO
@@ -108789,7 +108802,7 @@ index 40f5f8b..fe148cd 100644
  	changed();
  	return true;
  }
-@@ -2194,9 +3077,20 @@ void ui_svc_apply(uint8_t id, int32_t value)
+@@ -2194,9 +3079,20 @@ void ui_svc_apply(uint8_t id, int32_t value)
  	else if (id == UI_SET_VFO_STEP) {
  		sim_step = value;
  		changed();
@@ -108812,7 +108825,7 @@ index 40f5f8b..fe148cd 100644
  // Dual watch as the radio core does it with a receiver per channel: the view stays on the selected channel (the
  // keys act on it); `tune:a` / `tune:b` move it to a channel, as the alternating receiver does when a call holds it
  // Each channel keeps its changes for now while the receiver is on the other (as radio_sm.c's dual_keep)
-@@ -2217,6 +3111,11 @@ bool ui_svc_dual_get(ui_dual_ref_t ref[2], uint8_t *sel)
+@@ -2217,6 +3113,11 @@ bool ui_svc_dual_get(ui_dual_ref_t ref[2], uint8_t *sel)
  	*sel = sim_sel;
  	return true;
  }
@@ -108824,7 +108837,7 @@ index 40f5f8b..fe148cd 100644
  bool ui_svc_dual(const ui_dual_ref_t ref[2], uint8_t sel)
  {
  	if (ref == NULL) {
-@@ -2230,7 +3129,8 @@ bool ui_svc_dual(const ui_dual_ref_t ref[2], uint8_t sel)
+@@ -2230,7 +3131,8 @@ bool ui_svc_dual(const ui_dual_ref_t ref[2], uint8_t sel)
  	for (int i = 0; i < 2; i++) {
  		if (!ref[i].vfo) {
  			zone_t z;
@@ -108834,7 +108847,7 @@ index 40f5f8b..fe148cd 100644
  				return false;
  		}
  		if (!sim_same(&sim_dual[i], &ref[i]))
-@@ -2289,6 +3189,7 @@ static void sim_tune(int pane)
+@@ -2289,6 +3191,7 @@ static void sim_tune(int pane)
  		default_target();
  		changed();
  	}
@@ -108842,7 +108855,7 @@ index 40f5f8b..fe148cd 100644
  }
  // receivers:2 makes the radio one with a receiver per dual watch channel; rxa: / rxb: then start a call on A's or
  // B's own receiver (the first call is the one heard), rxaend / rxbend end it
-@@ -2347,9 +3248,21 @@ bool ui_svc_msg_delete(uint16_t i)
+@@ -2347,9 +3250,21 @@ bool ui_svc_msg_delete(uint16_t i)
  	n_inbox--;
  	return true;
  }
@@ -108865,7 +108878,7 @@ index 40f5f8b..fe148cd 100644
  	sim_rec.messages_sent++;
  	strncpy(sim_rec.last_text, text, sizeof sim_rec.last_text - 1);
  	sim_rec.tx_id = dst;
-@@ -2379,6 +3292,9 @@ static const ui_gps_sat_t sim_sats[] = {
+@@ -2379,6 +3294,9 @@ static const ui_gps_sat_t sim_sats[] = {
  };
  #define SIM_SATS	(sizeof(sim_sats) / sizeof(sim_sats[0]))
  
@@ -108875,7 +108888,7 @@ index 40f5f8b..fe148cd 100644
  bool ui_svc_position(ui_position_t *out)
  {
  	memset(out, 0, sizeof(*out));
-@@ -2393,7 +3309,8 @@ bool ui_svc_position(ui_position_t *out)
+@@ -2393,7 +3311,8 @@ bool ui_svc_position(ui_position_t *out)
  	out->hdop10 = 9;
  	out->speed_kmh = 4;
  	out->course = 45;
@@ -108885,7 +108898,7 @@ index 40f5f8b..fe148cd 100644
  	return true;
  }
  
-@@ -2486,11 +3403,27 @@ void sim_set_tick_hook(void (*hook)(uint32_t now_ms)) { tick_hook = hook; }
+@@ -2486,11 +3405,27 @@ void sim_set_tick_hook(void (*hook)(uint32_t now_ms)) { tick_hook = hook; }
  static void step(void)
  {
  	now_ms += TICK_MS;
@@ -108914,7 +108927,7 @@ index 40f5f8b..fe148cd 100644
  		ui_app_key(&ev);
  		ptt(false);
  	}
-@@ -2525,6 +3458,11 @@ static void step(void)
+@@ -2525,6 +3460,11 @@ static void step(void)
  		sim_scope_pass();
  	}
  	view.hotspot = hotspot_on;
@@ -108926,7 +108939,7 @@ index 40f5f8b..fe148cd 100644
  	if (ui_app_tick(&view, now_ms))
  		ui_app_draw();
  	if (tick_hook != NULL)
-@@ -2539,6 +3477,11 @@ static void advance(uint32_t ms)
+@@ -2539,6 +3479,11 @@ static void advance(uint32_t ms)
  
  void sim_reset(const sim_geom_t *g, sim_map_t map)
  {
@@ -108938,7 +108951,7 @@ index 40f5f8b..fe148cd 100644
  	emergency_on = false;
  	sim_foreign = sim_held = false;
  	disp.width = g->w;
-@@ -2558,8 +3501,12 @@ void sim_reset(const sim_geom_t *g, sim_map_t map)
+@@ -2558,8 +3503,12 @@ void sim_reset(const sim_geom_t *g, sim_map_t map)
  	board.side_key_names = maps[map].names;
  	board.side_key_count = maps[map].side_n;
  	board.caps = maps[map].caps;
@@ -108951,7 +108964,7 @@ index 40f5f8b..fe148cd 100644
  	power.supply_mv = NULL;
  	// The MD-9600's panel names its QUICK and CONTEXT keys in the hints
  	board.quick_label = map == SIM_MAP_P ? "P1" : NULL;
-@@ -2590,6 +3537,9 @@ void sim_reset(const sim_geom_t *g, sim_map_t map)
+@@ -2590,6 +3539,9 @@ void sim_reset(const sim_geom_t *g, sim_map_t map)
  	view.zone_pos = 2;	// 3 COUNTY DMR
  	n_inbox = 0;
  	hotspot_on = rx_on = usb_net = usb_up = false;
@@ -108961,7 +108974,7 @@ index 40f5f8b..fe148cd 100644
  	board.netif = &sim_netif;
  	aprs_sim_reset();
  #if CONFIG_DMR_TRUNK
-@@ -2611,13 +3561,30 @@ void sim_reset(const sim_geom_t *g, sim_map_t map)
+@@ -2611,13 +3563,30 @@ void sim_reset(const sim_geom_t *g, sim_map_t map)
  	ptt_up_at = 0;
  	battery = 84;
  	now_ms = 1000;
@@ -108993,7 +109006,7 @@ index 40f5f8b..fe148cd 100644
  #if CONFIG_NXDN
  	memset(&view.nxdn, 0, sizeof view.nxdn);
  	view.nxdn.flags = RADIO_NXDN_9600;	// the NXDN settings' defaults (radio_nxdn.c): 9600 bit/s, RAN 1, group 1
-@@ -2626,8 +3593,14 @@ void sim_reset(const sim_geom_t *g, sim_map_t map)
+@@ -2626,8 +3595,14 @@ void sim_reset(const sim_geom_t *g, sim_map_t map)
  #endif
  #if CONFIG_P25
  	memset(&view.p25, 0, sizeof view.p25);
@@ -109009,7 +109022,7 @@ index 40f5f8b..fe148cd 100644
  #endif
  	board.radio = NULL;
  	ref_trim = false;
-@@ -2641,8 +3614,18 @@ void sim_reset(const sim_geom_t *g, sim_map_t map)
+@@ -2641,8 +3616,18 @@ void sim_reset(const sim_geom_t *g, sim_map_t map)
  	ui_svc_setting_set(UI_SET_VOLUME, RADIO_VOLUME_DEFAULT);
  	ui_svc_setting_set(UI_SET_HINTS, 1);
  	ui_svc_setting_set(UI_SET_LARGE_TEXT, 0);
@@ -109028,7 +109041,7 @@ index 40f5f8b..fe148cd 100644
  	ui_svc_setting_set(UI_SET_BACKLIGHT_S, 30);
  	ui_svc_setting_set(UI_SET_REF_TRIM, 0);
  	ui_svc_setting_set(UI_SET_POS_SOURCE, 0);
-@@ -2654,13 +3637,24 @@ void sim_reset(const sim_geom_t *g, sim_map_t map)
+@@ -2654,13 +3639,24 @@ void sim_reset(const sim_geom_t *g, sim_map_t map)
  	ui_svc_setting_set(UI_SET_ARS_SERVER, 0);
  	ui_svc_setting_set(UI_SET_IP_GATEWAY, 0);
  	ui_svc_setting_set(UI_SET_PTT_LOCKED, 1);
@@ -109055,7 +109068,7 @@ index 40f5f8b..fe148cd 100644
  	sim_step = 0;
  	for (uint8_t k = UI_SET_KEY_FIRST; k <= UI_SET_KEY_LAST; k++)
  		ui_svc_setting_set(k, 0);	// the side keys as the board has them
-@@ -2691,6 +3685,7 @@ void sim_reset(const sim_geom_t *g, sim_map_t map)
+@@ -2691,6 +3687,7 @@ void sim_reset(const sim_geom_t *g, sim_map_t map)
  	sim_at = 0xFF;
  	sim_keep_ok[0] = sim_keep_ok[1] = false;
  #endif
@@ -109063,7 +109076,7 @@ index 40f5f8b..fe148cd 100644
  	memset(&crash_sim, 0, sizeof crash_sim);
  	memset(&zs_sim, 0, sizeof zs_sim);
  	ptt_blocked = false;
-@@ -2712,9 +3707,17 @@ static const struct { const char *name; uint8_t action; } keys[] = {
+@@ -2712,9 +3709,17 @@ static const struct { const char *name; uint8_t action; } keys[] = {
  	{ "powerkey", ACT_POWER }, { "zone+", ACT_ZONE_UP }, { "zone-", ACT_ZONE_DOWN }, { "scankey", ACT_SCAN },
  	{ "lockkey", ACT_LOCK }, { "cbkey", ACT_CALL_BACK },
  	{ "homekey", ACT_HOME_ZONE }, { "copykey", ACT_COPY_VFO },
@@ -109081,7 +109094,7 @@ index 40f5f8b..fe148cd 100644
  	{ "volkey", ACT_VOLUME },
  	{ "0", ACT_DIGIT_0 }, { "1", ACT_DIGIT_1 }, { "2", ACT_DIGIT_2 }, { "3", ACT_DIGIT_3 }, { "4", ACT_DIGIT_4 },
  	{ "5", ACT_DIGIT_5 }, { "6", ACT_DIGIT_6 }, { "7", ACT_DIGIT_7 }, { "8", ACT_DIGIT_8 }, { "9", ACT_DIGIT_9 },
-@@ -2725,7 +3728,9 @@ static bool on_map(uint8_t action, bool lng)
+@@ -2725,7 +3730,9 @@ static bool on_map(uint8_t action, bool lng)
  	if (action == ACT_USER_3 && lng)	// Capsule+: SK1 held, the Command Center (the DM-32UV's key map)
  		return true;
  	if ((action >= ACT_POWER && action <= ACT_VOLUME) || action == ACT_VFO_TOGGLE || action == ACT_DUAL_WATCH ||
@@ -109092,7 +109105,7 @@ index 40f5f8b..fe148cd 100644
  		// any side key can be set to send these; the few-key map has none, but a radio with side keys and no QUICK key
  		// is the case the key lock needs on it
  		return board.side_key_count != 0 || cur_map == SIM_MAP_F;
-@@ -2745,7 +3750,7 @@ static bool press(const char *name, bool lng, char *err, size_t len)
+@@ -2745,7 +3752,7 @@ static bool press(const char *name, bool lng, char *err, size_t len)
  			snprintf(err, len, "no encoder on this key map");
  			return false;
  		}
@@ -109101,7 +109114,7 @@ index 40f5f8b..fe148cd 100644
  		presses++;
  		ui_app_key(&ev);
  		advance(PRESS_MS);
-@@ -2758,7 +3763,7 @@ static bool press(const char *name, bool lng, char *err, size_t len)
+@@ -2758,7 +3765,7 @@ static bool press(const char *name, bool lng, char *err, size_t len)
  			if (k->bit != K_SK2)
  				continue;
  			input_event_t ev = { lng ? k->long_action : k->short_action,
@@ -109110,7 +109123,7 @@ index 40f5f8b..fe148cd 100644
  			presses++;
  			advance(lng ? LONG_MS : PRESS_MS / 2);
  			ui_app_key(&ev);
-@@ -2778,16 +3783,17 @@ static bool press(const char *name, bool lng, char *err, size_t len)
+@@ -2778,16 +3785,17 @@ static bool press(const char *name, bool lng, char *err, size_t len)
  		}
  		presses++;
  		if (a == ACT_MONITOR) {
@@ -109132,7 +109145,7 @@ index 40f5f8b..fe148cd 100644
  		advance(lng ? LONG_MS : PRESS_MS / 2);
  		ui_app_key(&ev);
  		advance(PRESS_MS / 2);
-@@ -2830,7 +3836,10 @@ static bool check(const char *kv, char *err, size_t len)
+@@ -2830,7 +3838,10 @@ static bool check(const char *kv, char *err, size_t len)
  	else if (strcmp(key, "txfreq") == 0) snprintf(got, sizeof got, "%u", (unsigned)view.ch.tx_hz);
  	else if (strcmp(key, "mode") == 0) snprintf(got, sizeof got, "%s", view.ch.mode == RADIO_MODE_DMR ? "dmr" :
  								     view.ch.mode == RADIO_MODE_P25 ? "p25" :
@@ -109144,7 +109157,7 @@ index 40f5f8b..fe148cd 100644
  	else if (strcmp(key, "tx") == 0) snprintf(got, sizeof got, "%u", (unsigned)sim_rec.tx_count);
  	else if (strcmp(key, "txid") == 0) snprintf(got, sizeof got, "%u", (unsigned)sim_rec.tx_id);
  	else if (strcmp(key, "txpriv") == 0) snprintf(got, sizeof got, "%u", sim_rec.tx_private);
-@@ -2845,9 +3854,52 @@ static bool check(const char *kv, char *err, size_t len)
+@@ -2845,9 +3856,52 @@ static bool check(const char *kv, char *err, size_t len)
  	else if (strcmp(key, "sq") == 0) snprintf(got, sizeof got, "%u", view.squelch);
  	else if (strcmp(key, "ts") == 0) snprintf(got, sizeof got, "%u", view.dmr.ts);
  	else if (strcmp(key, "cc") == 0) snprintf(got, sizeof got, "%u", view.dmr.cc);
@@ -109198,7 +109211,7 @@ index 40f5f8b..fe148cd 100644
  	else if (strcmp(key, "sent") == 0) snprintf(got, sizeof got, "%u", (unsigned)sim_rec.messages_sent);
  	else if (strcmp(key, "text") == 0) snprintf(got, sizeof got, "%s", sim_rec.last_text);
  	else if (strcmp(key, "aprs_to") == 0) snprintf(got, sizeof got, "%s", sim_rec.last_aprs_to);
-@@ -2855,6 +3907,12 @@ static bool check(const char *kv, char *err, size_t len)
+@@ -2855,6 +3909,12 @@ static bool check(const char *kv, char *err, size_t len)
  	else if (strcmp(key, "scanning") == 0) snprintf(got, sizeof got, "%u", view.scan != 0 && view.scan != 3);
  #if CONFIG_DUAL_WATCH
  	else if (strcmp(key, "dual") == 0) snprintf(got, sizeof got, "%u", ui_st.dual.on && view.scan == 3);
@@ -109211,7 +109224,7 @@ index 40f5f8b..fe148cd 100644
  	else if (strcmp(key, "azone") == 0) snprintf(got, sizeof got, "%u", sim_dual[0].zone);
  	else if (strcmp(key, "apos") == 0) snprintf(got, sizeof got, "%u", sim_dual[0].pos + 1u);
  	else if (strcmp(key, "bzone") == 0) snprintf(got, sizeof got, "%u", sim_dual[1].zone);
-@@ -2869,6 +3927,8 @@ static bool check(const char *kv, char *err, size_t len)
+@@ -2869,6 +3929,8 @@ static bool check(const char *kv, char *err, size_t len)
  	else if (strcmp(key, "sel") == 0) snprintf(got, sizeof got, "%c", ui_st.dual.sel ? 'B' : 'A');
  	else if (strcmp(key, "rx") == 0) snprintf(got, sizeof got, "%c", "AB-"[ui_st.dual.rx > 1 ? 2 : ui_st.dual.rx]);
  	else if (strcmp(key, "last") == 0) snprintf(got, sizeof got, "%c", "AB-"[ui_st.dual.last > 1 ? 2 : ui_st.dual.last]);
@@ -109220,7 +109233,7 @@ index 40f5f8b..fe148cd 100644
  	else if (strcmp(key, "calls") == 0) snprintf(got, sizeof got, "%u", ui_st.dual.calls);
  #endif
  	else if (strcmp(key, "privacy") == 0) snprintf(got, sizeof got, "%u", view.dmr.privacy);
-@@ -2897,20 +3957,23 @@ static bool check(const char *kv, char *err, size_t len)
+@@ -2897,20 +3959,23 @@ static bool check(const char *kv, char *err, size_t len)
  			}
  		}
  	}
@@ -109249,7 +109262,7 @@ index 40f5f8b..fe148cd 100644
  	}
  	else if (strcmp(key, "centered") == 0) {	// a text that contains the value, its middle within a cell of the screen's
  		snprintf(got, sizeof got, "not shown");
-@@ -2936,6 +3999,7 @@ static bool check(const char *kv, char *err, size_t len)
+@@ -2936,6 +4001,7 @@ static bool check(const char *kv, char *err, size_t len)
  	else if (strcmp(key, "volbar") == 0) snprintf(got, sizeof got, "%d", s.volbar);	// the knob's bar, -1 = none
  	else if (strcmp(key, "pttblock") == 0) snprintf(got, sizeof got, "%u", ptt_blocked);
  	else if (strcmp(key, "poweroff") == 0) snprintf(got, sizeof got, "%u", ui_app_power_off_due());
@@ -109257,7 +109270,7 @@ index 40f5f8b..fe148cd 100644
  	else if (strcmp(key, "wake") == 0) snprintf(got, sizeof got, "%u", ui_app_take_wake());	// the backlight asked for
  	else if (strncmp(key, "set", 3) == 0 && key[3] >= '0' && key[3] <= '9')	// set<N>: ui_setting_t N's value
  		snprintf(got, sizeof got, "%d", (int)ui_svc_setting_get((uint8_t)atoi(key + 3)));
-@@ -2955,6 +4019,8 @@ static bool check(const char *kv, char *err, size_t len)
+@@ -2955,6 +4021,8 @@ static bool check(const char *kv, char *err, size_t len)
  	else if (strcmp(key, "crash_have") == 0) snprintf(got, sizeof got, "%u", crash_sim.have);
  	else if (strcmp(key, "aprs_auto") == 0) snprintf(got, sizeof got, "%u", aprs_sim.cfg.tx_on);
  	else if (strcmp(key, "aprs_region") == 0) snprintf(got, sizeof got, "%u", aprs_sim.cfg.region);
@@ -109266,7 +109279,7 @@ index 40f5f8b..fe148cd 100644
  	else if (strcmp(key, "aprs_interval") == 0) snprintf(got, sizeof got, "%u", aprs_sim.cfg.interval_s);
  	else if (strcmp(key, "aprs_smart") == 0) snprintf(got, sizeof got, "%u", aprs_sim.cfg.smart);
  	else if (strcmp(key, "aprs_via") == 0) snprintf(got, sizeof got, "%u", aprs_sim.cfg.via);
-@@ -2966,6 +4032,7 @@ static bool check(const char *kv, char *err, size_t len)
+@@ -2966,6 +4034,7 @@ static bool check(const char *kv, char *err, size_t len)
  	else if (strcmp(key, "pos_lon") == 0) snprintf(got, sizeof got, "%d", (int)ui_svc_setting_get(UI_SET_POS_FIXED_LON));
  	else if (strcmp(key, "pos_dmrgps") == 0) snprintf(got, sizeof got, "%d", (int)ui_svc_setting_get(UI_SET_POS_DMR_CALLS));
  	else if (strcmp(key, "aprs_kiss") == 0) snprintf(got, sizeof got, "%u", aprs_sim.cfg.kiss);
@@ -109274,7 +109287,7 @@ index 40f5f8b..fe148cd 100644
  #if CONFIG_DMR_ROAMING
  	else if (strcmp(key, "roam") == 0) snprintf(got, sizeof got, "%u", view.roam.state);	// RROAM_STATE_*
  	else if (strcmp(key, "roamzone") == 0) snprintf(got, sizeof got, "%u", view.roam.zone_on);
-@@ -2986,8 +4053,56 @@ static bool run_token(char *t, char *err, size_t len)
+@@ -2986,8 +4055,56 @@ static bool run_token(char *t, char *err, size_t len)
  	char *arg = strchr(t, ':');
  	if (arg != NULL)
  		*arg++ = 0;
@@ -109331,7 +109344,7 @@ index 40f5f8b..fe148cd 100644
  	if (strcmp(t, "ptt") == 0) {
  		uint32_t ms = arg != NULL ? (uint32_t)atoi(arg) : 1000u;
  		if (!on_map(ACT_PTT, false)) {
-@@ -2995,7 +4110,7 @@ static bool run_token(char *t, char *err, size_t len)
+@@ -2995,7 +4112,7 @@ static bool run_token(char *t, char *err, size_t len)
  			return false;
  		}
  		presses++;
@@ -109340,7 +109353,7 @@ index 40f5f8b..fe148cd 100644
  		ui_app_key(&ev);
  		if (!ptt_blocked)
  			ptt(true);
-@@ -3003,9 +4118,36 @@ static bool run_token(char *t, char *err, size_t len)
+@@ -3003,9 +4120,36 @@ static bool run_token(char *t, char *err, size_t len)
  		advance(ms + TICK_MS);
  		return true;
  	}
@@ -109378,7 +109391,7 @@ index 40f5f8b..fe148cd 100644
  		ui_app_key(&ev);
  		if (!ptt_blocked)
  			ptt(true);
-@@ -3040,8 +4182,33 @@ static bool run_token(char *t, char *err, size_t len)
+@@ -3040,8 +4184,33 @@ static bool run_token(char *t, char *err, size_t len)
  		advance(200);
  		return true;
  	}
@@ -109413,7 +109426,7 @@ index 40f5f8b..fe148cd 100644
  		ui_app_key(&ev);
  		ptt(false);
  		advance(200);
-@@ -3100,12 +4267,38 @@ static bool run_token(char *t, char *err, size_t len)
+@@ -3100,12 +4269,38 @@ static bool run_token(char *t, char *err, size_t len)
  		bool down = t[3] == 'd';
  		if (down)
  			presses++;
@@ -109454,7 +109467,7 @@ index 40f5f8b..fe148cd 100644
  	if (strcmp(t, "wait") == 0) {
  		advance(arg != NULL ? (uint32_t)atoi(arg) : 1000u);
  		return true;
-@@ -3121,6 +4314,9 @@ static bool run_token(char *t, char *err, size_t len)
+@@ -3121,6 +4316,9 @@ static bool run_token(char *t, char *err, size_t len)
  			if (*p == '_')
  				*p = ' ';
  		rx_start(src, dst, kind != 'p', alias);
@@ -109464,7 +109477,7 @@ index 40f5f8b..fe148cd 100644
  		if (t[0] == 'c') {
  			advance(2000);
  			rx_end();
-@@ -3162,6 +4358,14 @@ static bool run_token(char *t, char *err, size_t len)
+@@ -3162,6 +4360,14 @@ static bool run_token(char *t, char *err, size_t len)
  		advance(300);
  		return true;
  	}
@@ -109479,7 +109492,7 @@ index 40f5f8b..fe148cd 100644
  	if (strcmp(t, "cpwrite") == 0 || (strcmp(t, "cpdel") == 0 && arg != NULL) ||
  			(strcmp(t, "zonesize") == 0 && arg != NULL)) {	// the codeplug changes under the radio
  		if (t[2] == 'w') {
-@@ -3270,14 +4474,55 @@ static bool run_token(char *t, char *err, size_t len)
+@@ -3270,14 +4476,55 @@ static bool run_token(char *t, char *err, size_t len)
  		advance(100);
  		return true;
  	}
@@ -109539,7 +109552,7 @@ index 40f5f8b..fe148cd 100644
  		unsigned n = 0;
  		char k[8] = "";
  		channel_t c;
-@@ -3285,8 +4530,24 @@ static bool run_token(char *t, char *err, size_t len)
+@@ -3285,8 +4532,24 @@ static bool run_token(char *t, char *err, size_t len)
  			snprintf(err, len, "bad %s", t);
  			return false;
  		}
@@ -109565,7 +109578,7 @@ index 40f5f8b..fe148cd 100644
  		if (sim_write((uint16_t)n, &c) < 0) {
  			snprintf(err, len, "no room for %s", t);
  			return false;
-@@ -3295,6 +4556,18 @@ static bool run_token(char *t, char *err, size_t len)
+@@ -3295,6 +4558,18 @@ static bool run_token(char *t, char *err, size_t len)
  		return true;
  	}
  #endif
@@ -109584,7 +109597,7 @@ index 40f5f8b..fe148cd 100644
  #if CONFIG_P25
  	if (strcmp(t, "p25rx") == 0) {		// a P25 call: src,dst[,u|e|o] (unit call, encrypted, other talk group)
  		unsigned src = 0, dst = 0;
-@@ -3304,10 +4577,11 @@ static bool run_token(char *t, char *err, size_t len)
+@@ -3304,10 +4579,11 @@ static bool run_token(char *t, char *err, size_t len)
  			return false;
  		}
  		view.p25.flags = (uint8_t)((view.p25.flags & RADIO_P25_TALK_UNIT) | RADIO_P25_ON | RADIO_P25_RX |
@@ -109597,7 +109610,7 @@ index 40f5f8b..fe148cd 100644
  		view.state = RS_RX;
  		view.rssi_dbm = -84;
  		changed();
-@@ -3316,8 +4590,8 @@ static bool run_token(char *t, char *err, size_t len)
+@@ -3316,8 +4592,8 @@ static bool run_token(char *t, char *err, size_t len)
  	}
  #if CONFIG_P25_TRUNK
  	if (strcmp(t, "p25t") == 0) {
@@ -109608,7 +109621,7 @@ index 40f5f8b..fe148cd 100644
  			snprintf(err, len, "bad %s", t);
  			return false;
  		}
-@@ -3326,6 +4600,9 @@ static bool run_token(char *t, char *err, size_t len)
+@@ -3326,6 +4602,9 @@ static bool run_token(char *t, char *err, size_t len)
  		view.ch.rx_only = true;
  		view.p25.flags = RADIO_P25_ON;
  		view.p25.trunk = (uint8_t)st;
@@ -109618,7 +109631,7 @@ index 40f5f8b..fe148cd 100644
  		view.p25.dst = tg;
  		changed();
  		advance(100);
-@@ -3341,6 +4618,31 @@ static bool run_token(char *t, char *err, size_t len)
+@@ -3341,6 +4620,31 @@ static bool run_token(char *t, char *err, size_t len)
  		return true;
  	}
  #endif
@@ -109650,7 +109663,7 @@ index 40f5f8b..fe148cd 100644
  	if (strcmp(t, "fmrx") == 0) {		// an FM signal opens the squelch; fmrxend closes it
  		view.state = RS_RX;
  		view.rssi_dbm = -84;
-@@ -3456,6 +4758,10 @@ static bool run_token(char *t, char *err, size_t len)
+@@ -3456,6 +4760,10 @@ static bool run_token(char *t, char *err, size_t len)
  	}
  	if (strcmp(t, "hotspot") == 0 && arg != NULL) {
  		hotspot_on = strcmp(arg, "on") == 0;
@@ -109661,7 +109674,7 @@ index 40f5f8b..fe148cd 100644
  		if (hotspot_on && view.scan != 0)
  			view.scan = 0;	// as the radio core: hotspot mode ends any scan, dual watch too
  		advance(300);
-@@ -3494,16 +4800,42 @@ static bool run_token(char *t, char *err, size_t len)
+@@ -3494,16 +4802,42 @@ static bool run_token(char *t, char *err, size_t len)
  		sim_foreign = true;
  		return true;
  	}
@@ -109704,7 +109717,7 @@ index 40f5f8b..fe148cd 100644
  	if (strcmp(t, "supply") == 0 && arg != NULL) {
  		board.caps |= CAP_NO_BATTERY;
  		power.supply_mv = p_supply;
-@@ -3525,6 +4857,15 @@ static bool run_token(char *t, char *err, size_t len)
+@@ -3525,6 +4859,15 @@ static bool run_token(char *t, char *err, size_t len)
  		advance(200);
  		return true;
  	}
@@ -109720,7 +109733,7 @@ index 40f5f8b..fe148cd 100644
  	if (strcmp(t, "battery") == 0 && arg != NULL) {
  		battery = (uint8_t)atoi(arg);
  		advance(1100);
-@@ -3571,18 +4912,94 @@ static bool run_token(char *t, char *err, size_t len)
+@@ -3571,18 +4914,94 @@ static bool run_token(char *t, char *err, size_t len)
  		board.radio = &am_radio;
  		return true;
  	}
@@ -109816,7 +109829,7 @@ index 40f5f8b..fe148cd 100644
  	if (strcmp(t, "hwopt") == 0) {		// this radio has hardware options (sim_hwopts)
  		board.hwopts = sim_hwopts;
  		board.hwopt_count = 2;
-@@ -3625,7 +5042,7 @@ static bool run_token(char *t, char *err, size_t len)
+@@ -3625,7 +5044,7 @@ static bool run_token(char *t, char *err, size_t len)
  	return press(t, false, err, len);
  }
  
