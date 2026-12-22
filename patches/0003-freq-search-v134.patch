@@ -1,0 +1,2233 @@
+diff --git a/boards/dm32/board.c b/boards/dm32/board.c
+index 4349037..db8dddb 100644
+--- a/boards/dm32/board.c
++++ b/boards/dm32/board.c
+@@ -126,6 +126,9 @@ const board_t board = {
+ 	.home_key_names = home_key_names,
+ 	.home_key_count = sizeof(home_keys),
+ 	.radio = &dm32_radio,
++#if CONFIG_FREQ_SEARCH
++	.freq_search = &dm32_freq_search,
++#endif
+ 	.power = &dm32_power,
+ 	.flash = &hrc_flash_spi0,
+ #if CONFIG_DIAG || (CONFIG_DEBUGLINK && CONFIG_DMR)
+diff --git a/boards/dm32/board.mk b/boards/dm32/board.mk
+index f951c1e..67a13ec 100644
+--- a/boards/dm32/board.mk
++++ b/boards/dm32/board.mk
+@@ -16,4 +16,5 @@ MCU_DEFS   += -DGFX_INDEXED=1 -DGFX_FB_BYTES=38400u -DGFX_MAX_ROWS=320u
+ 
+ # Call history, WIRES-X and UI zone scratch share the SRAM above the codec tables with voice replay.
+ MCU_DEFS += -DUI_RECENT_SECTION='".ui_recent"' -DYSF_WX_SECTION='".ysf_wiresx"' -DUI_ZONE_WORK_SECTION='".ui_zone_work"'
+-
++# The fully published radio view is CPU-only scratch; initialized in radio_task.
++MCU_DEFS += -DRADIO_VIEW_SECTION='".radio_snapshot"'
+diff --git a/boards/dm32/dm32.h b/boards/dm32/dm32.h
+index 59c49ff..d2aad6b 100644
+--- a/boards/dm32/dm32.h
++++ b/boards/dm32/dm32.h
+@@ -24,6 +24,9 @@ extern const hal_input_t dm32_input;
+ uint32_t dm32_input_ptt_ignored(void);
+ bool dm32_radio_transmitting(void);	// the radio is keyed (the shared PTT line's gate)
+ extern const hal_radio_t dm32_radio;
++#if CONFIG_FREQ_SEARCH
++extern const hal_freq_search_t dm32_freq_search;	// the RF chip's counter and tone readout
++#endif
+ // The debug link's CHIP_REG for the FD6818 (board.chip_reg)
+ bool dm32_chip_reg(uint8_t chip, uint8_t page, uint8_t reg, uint32_t *val, bool write);
+ extern const hal_power_t dm32_power;
+diff --git a/boards/dm32/memory.ld b/boards/dm32/memory.ld
+index dfad94e..b5be4db 100644
+--- a/boards/dm32/memory.ld
++++ b/boards/dm32/memory.ld
+@@ -37,6 +37,7 @@ SECTIONS
+ 	.ui_recent (NOLOAD) : { *(.ui_recent) } > DMR_REPLAY
+ 	.ysf_wiresx (NOLOAD) : { *(.ysf_wiresx) } > DMR_REPLAY
+ 	.ui_zone_work (NOLOAD) : { *(.ui_zone_work) } > DMR_REPLAY
++	.radio_snapshot (NOLOAD) : { *(.radio_snapshot) } > DMR_REPLAY
+ 	ASSERT(ORIGIN(DMR_REPLAY) >= __codec_tab_hi, "replay RAM overlaps the codec tables")
+ 	ASSERT(ORIGIN(DMR_REPLAY) + LENGTH(DMR_REPLAY) <= 0x18007EF0, "replay RAM overlaps the crash area")
+ }
+diff --git a/boards/dm32/radio_dm32.c b/boards/dm32/radio_dm32.c
+index 18796a3..8531023 100644
+--- a/boards/dm32/radio_dm32.c
++++ b/boards/dm32/radio_dm32.c
+@@ -102,6 +102,9 @@ static fd6818_t fd;
+ static rfbus_3w_t fd_bus;
+ static hrc7000_t modem;
+ static bool rf_b;		// the newer RF section: FD6818 set-up B (rf_detect)
++#if CONFIG_FREQ_SEARCH
++static bool fs_chip;		// the frequency counter and tone readout: the classic section's chip answers 0x4819 (rf_detect)
++#endif
+ static bool rf_unlocked;	// neither set-up locked the synthesizer: no transmitting
+ #if CONFIG_MONITOR_SCAN
+ static bool monitor_rx_locked;
+@@ -256,6 +259,62 @@ static bool ref_trim(int16_t ppb)
+ }
+ #endif
+ 
++#if CONFIG_FREQ_SEARCH
++// The frequency search (hal_freq_search.h, hardware-dm32.md 8.4): the chip's counter and tone readout, on the classic
++// RF section only (the newer section's chip is not known to have them). The radio task calls these in FM receive
++static bool fs_available(void)
++{
++	return fs_chip;
++}
++
++static bool fs_count_start(void)
++{
++	if (!fs_chip || mode != RADIO_MODE_FM) {
++		return false;
++	}
++	fd6818_count_start(&fd);
++	return true;
++}
++
++// The chip counts on its own reference, which the trim corrects by programming f x (1 + trim): a count c is the
++// carrier x (1 + trim), so the carrier is c moved by -trim
++static int8_t fs_count_poll(uint32_t *hz)
++{
++	uint32_t c = 0;
++	int8_t r = fd6818_count_poll(&fd, &c);
++	if (r > 0) {
++		*hz = ref_trim_tune_hz(c, -trim_ppb);
++	}
++	return r;
++}
++
++static void fs_count_stop(void)
++{
++	fd6818_count_stop(&fd);
++}
++
++static bool fs_tone(fs_tone_read_t *out)
++{
++	if (!fs_chip || mode != RADIO_MODE_FM) {
++		return false;
++	}
++	fd6818_tone_read(&fd, &out->ctcss_x10, &out->dcs, &out->dcs_bits);
++	return true;
++}
++
++static void fs_attenuate(bool on)
++{
++	if (fs_chip && (mode == RADIO_MODE_FM || !on)) {
++		fd6818_gain_cut(&fd, on);
++	}
++}
++
++const hal_freq_search_t dm32_freq_search = {
++	.available = fs_available, .count_start = fs_count_start, .count_poll = fs_count_poll,
++	.count_stop = fs_count_stop, .tone = fs_tone, .attenuate = fs_attenuate,
++};
++#endif
++
+ // The LNA off and the FD6818 idle then TX, on the TX frequency (a split channel's one synthesizer moves for the burst
+ // and back)
+ static void burst_switch(void)
+@@ -396,6 +455,9 @@ static void rf_detect(void)
+ 	uint8_t i = fd6818_detect(&fd, &fd_bus.bus, v, 2, RF_PROBE_HZ, RF_LOCK_MS);
+ 	rf_b = i == 1;
+ 	rf_unlocked = i == 2;
++#if CONFIG_FREQ_SEARCH
++	fs_chip = !rf_b && !rf_unlocked && fd6818_count_available(&fd);
++#endif
+ 	fd6818_set_state(&fd, FD6818_STATE_IDLE);
+ 	if (rf_b) {
+ 		fd6818_write(&fd, FD_REG_7D, FD_7D_B);
+diff --git a/config/features.mk b/config/features.mk
+index f75ca07..5f1efe8 100644
+--- a/config/features.mk
++++ b/config/features.mk
+@@ -250,6 +250,10 @@ CONFIG_TALKAROUND ?= $(if $(filter y,$(CONFIG_FM) $(CONFIG_DMR)),y,n)
+ # reference oscillator trim: Settings > Advanced > Freq trim moves receive and transmit together (needs the board's
+ # hal_radio_t.ref_trim; docs/spec/radio-features.md 6.1)
+ CONFIG_REF_TRIM ?= y
++# frequency search: Tools > Frequency search finds a strong nearby transmitter's frequency with the RF chip's counter,
++# and its CTCSS tone or DCS code, for the VFO (needs SUBTONE and VFO, and the board's hal_freq_search_t;
++# docs/spec/radio-features.md 2.3)
++CONFIG_FREQ_SEARCH ?= $(if $(filter dm32,$(BOARD)),$(if $(filter y,$(CONFIG_SUBTONE)),$(CONFIG_VFO),n),n)
+ # receiver battery saving: FM receiver duty cycling while idle (needs FM)
+ CONFIG_BATTERY_SAVE ?= $(CONFIG_FM)
+ # vibration alerts on the board's motor (hal_power_t.vibrate) for messages, call alerts, private calls and emergencies,
+@@ -389,6 +393,7 @@ FEATURES := USB_SERIAL_REQUEST FM SUBTONE TONE_SCAN DMR DMR_CRC_DIAG DMR_PRIVACY
+ # first). Empty when it names none, which counts as a narrow panel
+ PANEL_W := $(shell sed -n 's/^gallery = "\([0-9][0-9]*\)x.*/\1/p' boards/$(BOARD)/board.toml 2>/dev/null)
+ FEATURES += SIG_TONES TALKAROUND
++FEATURES += FREQ_SEARCH
+ # M17 receive through the high-fidelity Codec 2 decoder (core/codec2/codec2_hifi_3200_dec.c, docs/spec/m17.md 6): the
+ # reference decoder's steps in integers, close to its output, instead of the smaller and faster fixed-point spectral
+ # synthesis of core/codec2/codec2_fixed_3200.c. About 18 KB more flash and 11 KB more of the codec's arena (lookup
+diff --git a/core/config.h b/core/config.h
+index 4fe05c3..ae1e5c9 100644
+--- a/core/config.h
++++ b/core/config.h
+@@ -296,6 +296,9 @@
+ #ifndef CONFIG_REF_TRIM
+ #define CONFIG_REF_TRIM			1
+ #endif
++#ifndef CONFIG_FREQ_SEARCH
++#define CONFIG_FREQ_SEARCH		0
++#endif
+ #ifndef CONFIG_BATTERY_SAVE
+ #define CONFIG_BATTERY_SAVE		CONFIG_FM
+ #endif
+@@ -504,6 +507,9 @@
+ #if CONFIG_SUBTONE && !CONFIG_FM
+ #error "CONFIG_SUBTONE needs CONFIG_FM"
+ #endif
++#if CONFIG_FREQ_SEARCH && !(CONFIG_SUBTONE && CONFIG_VFO)
++#error "CONFIG_FREQ_SEARCH needs CONFIG_SUBTONE and CONFIG_VFO"
++#endif
+ #if (CONFIG_DMR_PRIVACY || CONFIG_DMR_TALKER_ALIAS || CONFIG_DMR_GPS || CONFIG_DMR_DATA_CORE || CONFIG_DMR_ROAMING || CONFIG_DMR_TRUNK || CONFIG_SFR || \
+      CONFIG_HOTSPOT || CONFIG_DMR_UDP_COMPRESS || CONFIG_ZONE_SHARE) && !CONFIG_DMR
+ #error "a DMR feature is on without CONFIG_DMR"
+diff --git a/core/debuglink/debuglink_view.c b/core/debuglink/debuglink_view.c
+index cfd3fad..bfb8a78 100644
+--- a/core/debuglink/debuglink_view.c
++++ b/core/debuglink/debuglink_view.c
+@@ -195,6 +195,18 @@ static void channel_section(const radio_view_t *v, dl_text_t *t)
+ 	dl_text(t, "ch.color_code=%u\nch.timeslot=%u\n", c->color_code, c->timeslot);
+ 	dl_text(t, "ch.contact=%u\nch.listen_list=%u\n", c->contact, c->listen_list);
+ 	dl_text(t, "ch.dmr_id=%u\nch.dmo=%u\n", (unsigned)c->dmr_id, c->dmo);
++	// The frequency search (radio-features.md 2.3): built, whether this unit has it, its state, what it found
++	dl_text(t, "fs.built=%u\n", CONFIG_FREQ_SEARCH);
++#if CONFIG_FREQ_SEARCH
++	{
++		static const char *const states[] = { "off", "count", "check", "tone", "found", "probe" };
++		bool have = board.freq_search != NULL && board.freq_search->available();
++		dl_text(t, "fs.have=%u\nfs.state=%s\nfs.hz=%u\nfs.rssi=%d\n", have,
++			v->fs_state < 6 ? states[v->fs_state] : "?", (unsigned)v->fs_hz, v->fs_rssi);
++		tone(t, "fs.tone", &v->fs_tone);
++		dl_text(t, "fs.counts=%u\n", v->fs_counts);
++	}
++#endif
+ 	dl_text(t, "ch.tone_burst=%u\n", c->tone_burst);
+ #if CONFIG_TONE_SCAN
+ 	if (board.radio != NULL && board.radio->rx_tone_test != NULL) {
+diff --git a/core/radio/freq_search.c b/core/radio/freq_search.c
+new file mode 100644
+index 0000000..4e4f219
+--- /dev/null
++++ b/core/radio/freq_search.c
+@@ -0,0 +1,289 @@
++// SPDX-License-Identifier: MIT
++// Copyright (c) 2026 The RadioFoundry Authors
++// The frequency search engine (freq_search.h, docs/spec/radio-features.md 2.3)
++#include "config.h"
++#if CONFIG_FREQ_SEARCH	// the whole file
++#include "radio/freq_search.h"
++#include "radio/tones.h"
++#include <string.h>
++
++#define WORD_MASK	0x7FFFFFu	// a DCS word's 23 bits
++
++static void enter(freq_search_t *fs, uint8_t state, uint32_t now_ms)
++{
++	fs->state = state;
++	fs->state_ms = now_ms;
++}
++
++void freq_search_start(freq_search_t *fs, uint32_t now_ms)
++{
++	memset(fs, 0, sizeof(*fs));
++	enter(fs, FS_COUNT, now_ms);
++}
++
++void freq_search_stop(freq_search_t *fs)
++{
++	fs->state = FS_OFF;
++}
++
++static uint32_t round_hz(uint32_t hz)
++{
++	return (hz + FS_ROUND_HZ / 2u) / FS_ROUND_HZ * FS_ROUND_HZ;
++}
++
++fs_act_t freq_search_counted(freq_search_t *fs, uint32_t hz, bool in_band, uint32_t now_ms)
++{
++	if (fs->state != FS_COUNT) {
++		return FS_ACT_NONE;
++	}
++	fs->counts++;
++	uint32_t last = fs->last_hz;
++	fs->last_hz = hz;
++	// With nothing on air the counter still answers, with whatever it counted: one count proves nothing. Two in a
++	// row that agree, in a band the receiver tunes, are worth tuning to; the RSSI there decides
++	uint32_t diff = hz > last ? hz - last : last - hz;
++	if (last == 0 || diff > FS_AGREE_HZ || !in_band) {
++		if (++fs->misses >= FS_BAND_COUNTS) {
++			fs->misses = 0;
++			fs->last_hz = 0;	// a count through the old band's input doesn't pair with the new one's
++			return FS_ACT_BAND;
++		}
++		return FS_ACT_COUNT;
++	}
++	fs->misses = 0;
++	fs->hz = round_hz(last / 2u + hz / 2u + ((last & 1u) + (hz & 1u)) / 2u);
++	enter(fs, FS_CHECK, now_ms);
++	return FS_ACT_TUNE;
++}
++
++fs_act_t freq_search_checked(freq_search_t *fs, int16_t rssi_dbm, uint32_t now_ms)
++{
++	if (fs->state != FS_CHECK) {
++		return FS_ACT_NONE;
++	}
++	if (fs->div == 0) {
++		if (rssi_dbm < FS_RSSI_MIN) {
++			fs->checks++;
++			fs->last_hz = 0;	// the next two counts must agree again
++			enter(fs, FS_COUNT, now_ms);
++			return FS_ACT_COUNT;
++		}
++		fs->count_hz = fs->best_hz = fs->hz;
++		fs->best_rssi = rssi_dbm;
++		fs->div = 1;
++	} else if (fs->div <= FS_HARM_MAX && rssi_dbm != INT16_MIN && rssi_dbm >= fs->best_rssi + FS_HARM_DB) {
++		fs->best_hz = fs->hz;	// a fraction of the count heard far stronger: the count was its harmonic
++		fs->best_rssi = rssi_dbm;
++	}
++	if (fs->div < FS_HARM_MAX + 1u) {
++		fs->div++;
++		fs->hz = fs->div <= FS_HARM_MAX ? round_hz(fs->count_hz / fs->div) : fs->best_hz;
++		fs->state_ms = now_ms;
++		return FS_ACT_TUNE;
++	}
++	fs->div = 0;
++	fs->rssi = rssi_dbm;
++	fs->n_ctcss = fs->n_dcs = 0;
++	enter(fs, FS_TONE, now_ms);
++	return FS_ACT_NONE;
++}
++
++// The 23-bit word for a 9-bit code: Golay(23,12) parity in bits 22:12, the marker 100 in 11:9, the code in 8:0. The
++// same word as drivers/rf/subaudio's subaudio_dcs_word (the host test checks every code against it)
++static uint32_t dcs_word(uint16_t code)
++{
++	uint32_t data = 0x800u | (code & 0x1FFu);
++	uint32_t rem = data << 11;
++	for (int bit = 22; bit >= 11; bit--) {
++		if (rem & (1u << bit)) {
++			rem ^= 0xC75u << (bit - 11);
++		}
++	}
++	return (rem << 12) | data;
++}
++
++static bool dcs_standard(uint16_t code)
++{
++	for (unsigned i = 0; i < TONES_DCS_COUNT; i++) {
++		if (tones_dcs[i] == code) {
++			return true;
++		}
++	}
++	return false;
++}
++
++// Lower is better: standard before not, normal before inverted, then by code
++static uint32_t dcs_rank(uint16_t code, bool inv)
++{
++	return (dcs_standard(code) ? 0u : 0x2000u) | (inv ? 0x1000u : 0u) | code;
++}
++
++bool freq_search_dcs(uint32_t bits, subtone_t *out)
++{
++	uint32_t best = UINT32_MAX;
++	for (unsigned inv = 0; inv < 2; inv++) {
++		uint32_t w = (inv ? ~bits : bits) & WORD_MASK;
++		for (unsigned r = 0; r < 23; r++) {
++			uint32_t rot = r == 0 ? w : ((w << r) | (w >> (23u - r))) & WORD_MASK;
++			if ((rot & 0xE00u) != 0x800u) {
++				continue;	// not the marker where a word has it
++			}
++			uint16_t code = (uint16_t)(rot & 0x1FFu);
++			if (dcs_word(code) != rot) {
++				continue;
++			}
++			uint32_t rank = dcs_rank(code, inv != 0);
++			if (rank < best) {
++				best = rank;
++				out->type = inv ? TONE_DCS_INV : TONE_DCS;
++				out->value = code;
++			}
++		}
++	}
++	return best != UINT32_MAX;
++}
++
++subtone_t freq_search_ctcss(uint16_t hz_x10)
++{
++	subtone_t t = { TONE_CTCSS, hz_x10 };
++	uint16_t best = 0, best_d = UINT16_MAX;
++	for (unsigned i = 0; i < TONES_CTCSS_COUNT; i++) {
++		uint16_t s = tones_ctcss[i];
++		uint16_t d = (uint16_t)(s > hz_x10 ? s - hz_x10 : hz_x10 - s);
++		if (d < best_d) {
++			best_d = d;
++			best = s;
++		}
++	}
++	if ((uint32_t)best_d * 200u <= best) {	// within 0.5 %: the readout wanders 0.1-0.3 %, and 150.0 is 0.9 % from 151.4
++		t.value = best;
++	}
++	return t;
++}
++
++static void sort_u16(uint16_t *v, uint8_t n)
++{
++	for (uint8_t i = 1; i < n; i++) {
++		for (uint8_t j = i; j > 0 && v[j - 1] > v[j]; j--) {
++			uint16_t t = v[j];
++			v[j] = v[j - 1];
++			v[j - 1] = t;
++		}
++	}
++}
++
++// The DCS code read most often (at least twice), or none
++static bool dcs_vote(const freq_search_t *fs, subtone_t *out)
++{
++	uint8_t best_n = 1;
++	bool found = false;
++	for (uint8_t i = 0; i < fs->n_dcs; i++) {
++		uint8_t n = 0;
++		for (uint8_t j = 0; j < fs->n_dcs; j++) {
++			n += fs->dcs[j].type == fs->dcs[i].type && fs->dcs[j].value == fs->dcs[i].value;
++		}
++		if (n > best_n) {
++			best_n = n;
++			*out = fs->dcs[i];
++			found = true;
++		}
++	}
++	return found;
++}
++
++// The first standard tone above FS_PROBE_FROM at or after index i, TONES_CTCSS_COUNT when none
++static uint8_t probe_next(uint8_t i)
++{
++	while (i < TONES_CTCSS_COUNT && tones_ctcss[i] <= FS_PROBE_FROM) {
++		i++;
++	}
++	return i;
++}
++
++// Done reading. A DCS code decoded the same way twice or more wins: a word that passes the Golay check by chance is
++// rare, while a DCS signal can make the CTCSS readout lock on something. Else CTCSS from three readings in range. Else
++// the high tones one at a time (PROBE)
++static void decide(freq_search_t *fs, uint32_t now_ms)
++{
++	subtone_t t;
++	fs->tone = (subtone_t){ TONE_NONE, 0 };
++	if (fs->n_dcs >= 2 && dcs_vote(fs, &t)) {
++		fs->tone = t;
++	} else if (fs->n_ctcss >= 3) {
++		sort_u16(fs->ctcss, fs->n_ctcss);
++		fs->tone = freq_search_ctcss(fs->ctcss[fs->n_ctcss / 2u]);
++	} else if ((fs->probe = probe_next(0)) < TONES_CTCSS_COUNT) {
++		fs->gap = false;
++		enter(fs, FS_PROBE, now_ms);
++		return;
++	}
++	enter(fs, FS_FOUND, now_ms);
++}
++
++subtone_t freq_search_probe_tone(const freq_search_t *fs)
++{
++	return (subtone_t){ TONE_CTCSS, fs->probe < TONES_CTCSS_COUNT ? tones_ctcss[fs->probe] : 0 };
++}
++
++fs_act_t freq_search_probed(freq_search_t *fs, bool tone_ok, bool carrier, uint32_t now_ms)
++{
++	if (fs->state != FS_PROBE) {
++		return FS_ACT_NONE;
++	}
++	if (!carrier) {
++		// The other radio let go: try this tone again if it is back soon, else there is no tone to find. Without the
++		// limit the search waited on "Tone searching" for as long as the other radio stayed off (#1418)
++		if (!fs->gap) {
++			fs->gap = true;
++			fs->gap_ms = now_ms;
++		} else if (now_ms - fs->gap_ms >= FS_PROBE_GAP_MS) {
++			fs->tone = (subtone_t){ TONE_NONE, 0 };
++			enter(fs, FS_FOUND, now_ms);
++			return FS_ACT_NONE;
++		}
++		fs->state_ms = now_ms;
++		return FS_ACT_NONE;
++	}
++	fs->gap = false;
++	uint32_t at = now_ms - fs->state_ms;
++	if (tone_ok && at >= FS_PROBE_SETTLE_MS) {
++		fs->tone = freq_search_probe_tone(fs);
++		enter(fs, FS_FOUND, now_ms);
++		return FS_ACT_NONE;
++	}
++	if (at < FS_PROBE_MS) {
++		return FS_ACT_NONE;
++	}
++	fs->probe = probe_next((uint8_t)(fs->probe + 1u));
++	if (fs->probe >= TONES_CTCSS_COUNT) {
++		enter(fs, FS_FOUND, now_ms);	// fs->tone is none
++		return FS_ACT_NONE;
++	}
++	fs->state_ms = now_ms;
++	return FS_ACT_TONE;
++}
++
++bool freq_search_tone(freq_search_t *fs, const fs_tone_read_t *r, uint32_t now_ms)
++{
++	if (fs->state == FS_FOUND) {
++		return true;
++	}
++	if (fs->state != FS_TONE) {
++		return false;
++	}
++	if (r->ctcss_x10 >= FS_CTCSS_MIN && r->ctcss_x10 <= FS_CTCSS_MAX && fs->n_ctcss < FS_TONE_READS) {
++		fs->ctcss[fs->n_ctcss++] = r->ctcss_x10;
++	}
++	subtone_t t;
++	if (r->dcs && fs->n_dcs < FS_TONE_READS && freq_search_dcs(r->dcs_bits, &t)) {
++		fs->dcs[fs->n_dcs++] = t;
++	}
++	bool full = fs->n_ctcss >= FS_TONE_READS || fs->n_dcs >= FS_TONE_READS;
++	if (full || now_ms - fs->state_ms >= FS_TONE_MS) {
++		decide(fs, now_ms);
++		return fs->state == FS_FOUND;	// PROBE: not yet
++	}
++	return false;
++}
++
++#endif	// CONFIG_FREQ_SEARCH
+diff --git a/core/radio/freq_search.h b/core/radio/freq_search.h
+new file mode 100644
+index 0000000..15e4e7e
+--- /dev/null
++++ b/core/radio/freq_search.h
+@@ -0,0 +1,102 @@
++// SPDX-License-Identifier: MIT
++// Copyright (c) 2026 The RadioFoundry Authors
++// The frequency search engine (docs/spec/radio-features.md 2.3): finds a strong nearby carrier with the board's
++// frequency counter, checks it, and reads its CTCSS tone or DCS code. No hardware here: the radio core (radio_sm.c)
++// runs the counter, tunes and reads, and tells the engine what it got.
++//
++// States: COUNT (counting until two counts agree) -> CHECK (tuned there: is the RSSI up?) -> TONE (reading the tone
++// for up to FS_TONE_MS) -> FOUND. A check that fails goes back to COUNT. When the readouts find no tone, PROBE tries
++// the CTCSS tones above FS_PROBE_FROM one at a time with the receiver's tone squelch (the readout misses them on some
++// chips) before FOUND.
++#ifndef RADIO_FREQ_SEARCH_H
++#define RADIO_FREQ_SEARCH_H
++
++#include <stdint.h>
++#include <stdbool.h>
++#include "hal_radio.h"
++#include "hal_freq_search.h"
++
++typedef enum { FS_OFF, FS_COUNT, FS_CHECK, FS_TONE, FS_FOUND, FS_PROBE } fs_state_t;
++typedef enum { FS_ACT_NONE, FS_ACT_COUNT, FS_ACT_TUNE, FS_ACT_TONE, FS_ACT_BAND } fs_act_t;
++
++#define FS_AGREE_HZ	1000u	// two counts this close are the same carrier
++// The counter counts through the input of the band the receiver is tuned to: a radio in another band gives counts that
++// never agree (446.1 MHz from a receiver on 151.82 on the first board). After this many counts with no two agreeing,
++// the receiver moves to the next band and counts again (about 1.5 s)
++#define FS_BAND_COUNTS	6u
++#define FS_SETTLE_MS	150u	// after the tune, before the RSSI and tone are read
++#define FS_RSSI_MIN	(-80)	// dBm at the counted frequency: below this the count was not a carrier
++// A harmonic: through the other band's input the counter can count a nearby radio's 2nd or 3rd harmonic (151.82 MHz
++// counted as 303.64 and 455.46 on a UHF input). Half and a third of the count are tried too, and one heard this much
++// stronger than the count is the carrier (on the bench: +19 dBm at the carrier, -45 dBm at its 3rd harmonic)
++#define FS_HARM_DB	10
++#define FS_HARM_MAX	3u	// the highest harmonic tried
++#define FS_TONE_MS	2000u	// how long the tone is read
++#define FS_TONE_READS	16	// readings kept
++#define FS_ROUND_HZ	100u	// the frequency shown
++#define FS_CTCSS_MIN	600u	// CTCSS readings Hz x 10 outside this range are no tone (as tones_valid)
++#define FS_CTCSS_MAX	2600u
++#define FS_PROBE_FROM	1835u	// PROBE tries the standard CTCSS tones above this one (Hz x 10)
++#define FS_PROBE_MS	700u	// ... each this long (a radio's tone squelch locked 0.37-0.52 s after the tone was set)
++#define FS_PROBE_SETTLE_MS	200u	// ... its answer counted from this long after the tone is set
++#define FS_PROBE_GAP_MS	1000u	// PROBE: the carrier gone this long ends it with no tone (the other radio let go)
++#define FS_CUT_DB	20	// the gain cut (attenuate) lowers the RSSI about this much while the tone is read and probed
++
++typedef struct {
++	uint8_t state;		// fs_state_t
++	uint32_t state_ms;	// when the state began
++	uint32_t last_hz;	// the count before this one (0 none)
++	uint32_t hz;		// the candidate, then the result (rounded to FS_ROUND_HZ)
++	int16_t rssi;		// dBm at the result
++	subtone_t tone;		// the result's tone (TONE_NONE: none found)
++	uint16_t counts;	// counts taken in this search
++	uint16_t checks;	// candidates tuned to and refused
++	uint8_t misses;		// counts since the last agreeing pair or band change (FS_BAND_COUNTS)
++	uint16_t ctcss[FS_TONE_READS];	// CTCSS readings, Hz x 10
++	uint8_t n_ctcss;
++	subtone_t dcs[FS_TONE_READS];	// decoded DCS readings
++	uint8_t n_dcs;
++	uint8_t probe;		// PROBE: the tones_ctcss index being tried
++	uint32_t gap_ms;	// PROBE: when the carrier went ...
++	bool gap;		// ... while it is away
++	uint8_t div;		// CHECK: 0 the count, 2..FS_HARM_MAX fs->hz is count / div, FS_HARM_MAX + 1 back on the best
++	uint32_t count_hz;	// CHECK: the count
++	uint32_t best_hz;	// ... the strongest of the count and its fractions so far
++	int16_t best_rssi;
++} freq_search_t;
++
++void freq_search_start(freq_search_t *fs, uint32_t now_ms);
++void freq_search_stop(freq_search_t *fs);
++
++// A count finished: hz in Hz (corrected for the board's reference trim), in_band whether the receiver can tune it.
++// TUNE: tune to fs->hz and call freq_search_checked after FS_SETTLE_MS; COUNT: count again; BAND: tune the receiver to
++// its next band, then count again
++fs_act_t freq_search_counted(freq_search_t *fs, uint32_t hz, bool in_band, uint32_t now_ms);
++
++// The RSSI at fs->hz once settled (INT16_MIN: fs->hz is not in a band the receiver tunes). COUNT: not a carrier,
++// count again; TUNE: tune to fs->hz (half or a third of the count, then the strongest) and call again after
++// FS_SETTLE_MS; NONE: read the tone (freq_search_tone)
++fs_act_t freq_search_checked(freq_search_t *fs, int16_t rssi_dbm, uint32_t now_ms);
++
++// A reading of the tone readouts while in FS_TONE. A CTCSS frequency outside FS_CTCSS_MIN..FS_CTCSS_MAX is no tone
++// (a DCS signal can lock the CTCSS readout on one); DCS bits count when they decode (freq_search_dcs). True once FOUND
++bool freq_search_tone(freq_search_t *fs, const fs_tone_read_t *r, uint32_t now_ms);	// FS_PROBE after it: not FOUND yet
++
++// PROBE: the tone the receiver's tone squelch is to be set to now
++subtone_t freq_search_probe_tone(const freq_search_t *fs);
++
++// A poll while in PROBE, with whether the tone squelch hears the tone set (the radio core's debounced tone_ok) and
++// whether the carrier is there (no carrier: this tone's time starts again, so a short gap in the key-up doesn't skip
++// it; gone FS_PROBE_GAP_MS: FOUND with no tone). TONE: set the next tone (freq_search_probe_tone); NONE: wait, or
++// FOUND (the tone, or none after the last)
++fs_act_t freq_search_probed(freq_search_t *fs, bool tone_ok, bool carrier, uint32_t now_ms);
++
++// The DCS code in received bits: each of the 23 rotations of the low 23 bits, and of their complement (inverted), is
++// tried against the Golay words. Of the codes that match (a word has several), a standard one (tones_dcs) wins over
++// one that isn't, normal polarity over inverted, then the lowest code. False when none matches
++bool freq_search_dcs(uint32_t bits, subtone_t *out);
++
++// A CTCSS reading (Hz x 10) as a tone: the nearest standard tone within 0.5 %, else the value itself
++subtone_t freq_search_ctcss(uint16_t hz_x10);
++
++#endif
+diff --git a/core/radio/radio.h b/core/radio/radio.h
+index 0059edf..46f1152 100644
+--- a/core/radio/radio.h
++++ b/core/radio/radio.h
+@@ -614,6 +614,15 @@ typedef struct {
+ #if CONFIG_DMR_TRUNK
+ 	radio_t3_brief_t t3;
+ #endif
++#if CONFIG_FREQ_SEARCH
++	// The frequency search (radio_req_freq_search, radio-features.md 2.3): fs_state_t (0 off), the frequency found
++	// (Hz, 100 Hz steps), the RSSI there, its tone (TONE_NONE: none), and the counts taken
++	uint8_t fs_state;
++	uint32_t fs_hz;
++	int16_t fs_rssi;
++	subtone_t fs_tone;
++	uint16_t fs_counts;
++#endif
+ } radio_view_t;
+ 
+ // The frequency actually used for channel transmit. The VFO and codeplug keep their programmed split.
+@@ -830,6 +839,13 @@ void radio_req_scan_vfo(uint32_t lo_hz, uint32_t hi_hz);
+ // blocked; n = 0 stops it and puts the channel back, or tunes the VFO to tune_hz when it isn't 0 (a peak)
+ void radio_req_scope(uint32_t lo_hz, uint32_t step_hz, uint8_t n, uint32_t tune_hz);
+ void radio_req_scan_dual(uint16_t pos);		// the current channel (selected) and zone position pos
++#if CONFIG_FREQ_SEARCH
++// The frequency search: START (scan stops; the radio goes to the VFO, which follows what the search tunes), STOP (back
++// to the channel or VFO frequency it started from), KEEP (stay in the VFO on the frequency found, with its tone for
++// receive and transmit). A radio without board.freq_search does nothing
++typedef enum { RFS_STOP, RFS_START, RFS_KEEP } radio_fsearch_cmd_t;
++void radio_req_freq_search(uint8_t cmd);
++#endif
+ // Dual watch (CONFIG_DUAL_WATCH; docs/spec/radio-features.md 2.1): the receiver alternates between two channels, each
+ // a channel of any zone or the VFO (its own settings). ref[sel] is the selected one: PTT retunes to it, transmits,
+ // and the watch goes on after. Asking again with the same pair only changes the selection. NULL: stop on the
+diff --git a/core/radio/radio_sm.c b/core/radio/radio_sm.c
+index a48b2a9..4d8282b 100644
+--- a/core/radio/radio_sm.c
++++ b/core/radio/radio_sm.c
+@@ -828,6 +828,13 @@ static void outputs(radio_sm_t *sm)
+ 	bool tx = sm->view.state == RS_TX;
+ 	bool fm = sm->view.ch.mode == RADIO_MODE_FM && !sm->hotspot && !parked(&sm->view.ch);
+ 	bool open = !tx && fm && !sm->view.am_unavailable && (sm->view.monitor || sm->view.state == RS_RX || (sm->view.state == RS_TX_DENIED && sm->deny_rx));
++#if CONFIG_FREQ_SEARCH
++	// The frequency search's receiver has no tone until the search is done: the carrier it tunes to opened the
++	// squelch for a moment, a crackle on a DCS signal (#1418). Silent until then, unless the monitor is on
++	if (sm->fsearch.state != FS_OFF && sm->fsearch.state != FS_FOUND && !sm->view.monitor) {
++		open = false;
++	}
++#endif
+ #if CONFIG_APRS_RX && CONFIG_DUAL_WATCH
+ 	if (open && aprs_dual_packet(sm, sm->led_now) != APRS_RX_PACKET_NONE)
+ 		open = false;
+@@ -936,6 +943,9 @@ static void end_reception(radio_sm_t *sm, uint32_t now_ms)
+ 
+ // Receive on what view.ch says now
+ static void dmr_begin(radio_sm_t *sm);
++#if CONFIG_FREQ_SEARCH
++static void fsearch_request(radio_sm_t *sm, const radio_req_t *req, bool busy, uint32_t now_ms);
++#endif
+ static void dmr_end(radio_sm_t *sm);
+ #if RADIO_MDC_RX
+ static void mdc_rx_stop(radio_sm_t *sm);
+@@ -1858,6 +1868,9 @@ static const trunk_ops_t *trunk_ops(void)
+ 
+ static uint8_t tx_check(const radio_sm_t *sm)
+ {
++#if CONFIG_FREQ_SEARCH
++	if (sm->fsearch.state != FS_OFF) return TXDENY_INHIBIT;
++#endif
+ #if CONFIG_MONITOR_SCAN
+ 	if (mc_session_tx_blocked(&sm->monitor_session))
+ 		return TXDENY_INHIBIT;
+@@ -6465,6 +6478,9 @@ void radio_sm_shown_view(const radio_sm_t *sm, radio_view_t *v) { (void)sm; (voi
+ 
+ static bool aprs_can_start(const radio_sm_t *sm)
+ {
++#if CONFIG_FREQ_SEARCH
++	if (sm->fsearch.state != FS_OFF) return false;
++#endif
+ #if CONFIG_TONE_SCAN
+ 	if (tone_scan_active(sm))
+ 		return false;
+@@ -8987,6 +9003,9 @@ static void select_position(radio_sm_t *sm, uint16_t zi, uint16_t number, uint16
+ // Note the position and the VFO in the settings (saved later, when they rest; settings_end only marks changes)
+ static void persist(radio_sm_t *sm, uint32_t now_ms)
+ {
++#if CONFIG_FREQ_SEARCH
++	if (sm->fsearch.state != FS_OFF) return; // Do not save transient search frequencies.
++#endif
+ 	if (sm->hotspot) {
+ 		return;		// the hotspot's frequencies are the host's, not the radio's
+ 	}
+@@ -11283,6 +11302,19 @@ static void cw_tool_tick(radio_sm_t *sm, uint32_t now_ms)
+ 
+ void radio_sm_request(radio_sm_t *sm, const radio_req_t *req, uint32_t now_ms)
+ {
++#if CONFIG_FREQ_SEARCH
++	if (sm->fsearch.state != FS_OFF && req->type != RREQ_FREQ_SEARCH) {
++		switch (req->type) {
++		case RREQ_POWER_OFF: case RREQ_STANDBY:
++			fsearch_request(sm, &(radio_req_t){.type = RREQ_FREQ_SEARCH, .arg = RFS_STOP}, false, now_ms);
++			break;
++		case RREQ_VOLUME: case RREQ_VOLUME_OVERRIDE: case RREQ_VOLUME_HOLD: case RREQ_BEEP: case RREQ_VIBRATE:
++			break;
++		default:
++			return;
++		}
++	}
++#endif
+ #if CONFIG_MONITOR_SCAN
+ #if CONFIG_BAND_SCOPE
+ 	if (req->type == RREQ_SCOPE) {
+@@ -11702,6 +11734,9 @@ void radio_sm_request(radio_sm_t *sm, const radio_req_t *req, uint32_t now_ms)
+ 		set_temporary(sm);
+ 		tune(sm, now_ms);
+ 		break;
++#if CONFIG_FREQ_SEARCH
++	case RREQ_FREQ_SEARCH: fsearch_request(sm, req, busy, now_ms); break;
++#endif
+ 	case RREQ_TONE:
+ 		set_subtone(sm, (uint32_t)req->arg, busy, now_ms);
+ 		break;
+@@ -12429,6 +12464,9 @@ static uint8_t close_polls(void)
+ #if CONFIG_VOX
+ static bool vox_enabled(const radio_sm_t *sm)
+ {
++#if CONFIG_FREQ_SEARCH
++	if (sm->fsearch.state != FS_OFF) return false;
++#endif
+ #if CONFIG_CW
+ 	if (cw_tool_in_use(sm) || sm->cw_audio_guard)
+ 		return false;
+@@ -12530,6 +12568,235 @@ static int16_t rssi_held(radio_sm_t *sm, int16_t rssi_dbm)
+ }
+ #endif
+ 
++#if CONFIG_FREQ_SEARCH
++// ---- The frequency search (radio-features.md 2.3; the engine is freq_search.c) ----
++
++static void fsearch_publish(radio_sm_t *sm)
++{
++	const freq_search_t *fs = &sm->fsearch;
++	sm->view.fs_state = fs->state;
++	sm->view.fs_hz = fs->hz;
++	sm->view.fs_rssi = fs->rssi;
++	sm->view.fs_tone = fs->tone;
++	sm->view.fs_counts = fs->counts;
++	changed(sm);
++}
++
++static void fsearch_count(radio_sm_t *sm)
++{
++	sm->fs_counting = board.freq_search->count_start();
++}
++
++// The gain cut while the tone is read and probed (hal_freq_search_t.attenuate)
++static void fsearch_cut(radio_sm_t *sm, bool on)
++{
++	if (on != sm->fs_cut && board.freq_search->attenuate != NULL) {
++		board.freq_search->attenuate(on);
++	}
++	sm->fs_cut = on;
++}
++
++static void fsearch_end(radio_sm_t *sm)
++{
++	fsearch_cut(sm, false);
++	if (sm->fs_counting || sm->fsearch.state == FS_COUNT) {
++		board.freq_search->count_stop();
++	}
++	sm->fs_counting = false;
++	freq_search_stop(&sm->fsearch);
++}
++
++// The VFO, FM with no tone, on hz (0: where it is)
++static void fsearch_vfo(radio_sm_t *sm, uint32_t hz, const subtone_t *tone, uint32_t now_ms)
++{
++	if (hz != 0) {
++		vfo_set_hz(sm, hz);
++	}
++	sm->vfo_ch.mode = RADIO_MODE_FM;
++	sm->vfo_ch.rx_tone = sm->vfo_ch.tx_tone = *tone;
++	sm->vfo_ch.rx_only = true; // Search results are receive-only by default.
++	sm->vfo_ch.tx_hz = sm->vfo_ch.rx_hz;
++	sm->view.ch = sm->vfo_ch;
++	tune(sm, now_ms);
++}
++
++static void fsearch_request(radio_sm_t *sm, const radio_req_t *req, bool busy, uint32_t now_ms)
++{
++	static const subtone_t none = { TONE_NONE, 0 };
++	if (board.freq_search == NULL || !board.freq_search->available() || !CONFIG_VFO_FM) {
++		return;
++	}
++	switch (req->arg) {
++	case RFS_START:
++		if (busy || sm->ptt || sm->scope_on || sm->power_off_req) {
++			return;
++		}
++		if (sm->fsearch.state == FS_OFF) {
++#if CONFIG_SCAN
++			if (scan_on(&sm->scan)) {
++				scan_stop(sm, dual_running(sm), now_ms);
++			}
++#endif
++			sm->fs_origin_vfo = sm->view.vfo;
++			sm->fs_origin_vfo_ch = sm->vfo_ch;
++			sm->fs_origin_seeded = sm->vfo_seeded;
++#if CONFIG_AM_RX
++			sm->fs_origin_am_mask = sm->vfo_am_mask;
++			sm->vfo_am_mask &= (uint8_t)~(1u << sm->view.vfo_index);
++#endif
++			if (!sm->view.vfo) {
++				enter_vfo(sm, now_ms);
++			}
++			fsearch_vfo(sm, 0, &none, now_ms);
++		} else {
++			fsearch_end(sm);	// again from the start, where the VFO is now
++		}
++		freq_search_start(&sm->fsearch, now_ms);
++		fsearch_count(sm);
++		break;
++	default:
++		if (sm->fsearch.state == FS_OFF) {
++			return;
++		}
++		if (req->arg == RFS_KEEP && sm->fsearch.state == FS_FOUND) {
++			subtone_t t = sm->fsearch.tone;
++			fsearch_end(sm);
++			fsearch_vfo(sm, sm->vfo_ch.rx_hz, &t, now_ms);
++			break;
++		}
++		// STOP, or KEEP with nothing found: back where the search started
++		fsearch_end(sm);
++		sm->vfo_ch = sm->fs_origin_vfo_ch;
++	sm->vfo_seeded = sm->fs_origin_seeded;
++#if CONFIG_AM_RX
++	sm->vfo_am_mask = sm->fs_origin_am_mask;
++#endif
++		if (sm->fs_origin_vfo) {
++			sm->view.ch = sm->vfo_ch;
++			tune(sm, now_ms);
++		} else {
++			leave_vfo(sm, now_ms);
++		}
++		break;
++	}
++	fsearch_publish(sm);
++}
++
++// The receiver to the middle of the next band it can transmit on after the one it is in (FS_ACT_BAND): the counter
++// counts through the tuned band's input. False when there is no other such band
++static bool fsearch_next_band(radio_sm_t *sm, uint32_t now_ms)
++{
++	static const subtone_t none = { TONE_NONE, 0 };
++	uint8_t n = board_band_count(), here = n;
++	for (uint8_t i = 0; i < n; i++) {
++		if (board.bands[i].tx && sm->view.ch.rx_hz >= board.bands[i].lo_hz && sm->view.ch.rx_hz <= board.bands[i].hi_hz) {
++			here = i;
++		}
++	}
++	for (uint8_t k = 1; k <= n; k++) {
++		uint8_t i = (uint8_t)((here == n ? k - 1u : here + k) % n);
++		const band_t *b = &board.bands[i];
++		if (b->tx && i != here) {
++			fsearch_vfo(sm, b->lo_hz / 2u + b->hi_hz / 2u, &none, now_ms);
++			return true;
++		}
++	}
++	return false;
++}
++
++// The VFO's receive tone for a probe (its transmit tone stays none)
++static void fsearch_probe(radio_sm_t *sm, const subtone_t *t, uint32_t now_ms)
++{
++	sm->vfo_ch.rx_tone = *t;
++	sm->view.ch.rx_tone = *t;
++	tune(sm, now_ms);
++}
++
++// Each poll while it runs (not while transmitting): count, tune to what two counts agree on, check, read the tone
++static void fsearch_service(radio_sm_t *sm, uint32_t now_ms)
++{
++	static const subtone_t none = { TONE_NONE, 0 };
++	freq_search_t *fs = &sm->fsearch;
++	const hal_freq_search_t *b = board.freq_search;
++	uint16_t counts = fs->counts;
++	uint8_t state = fs->state;
++	bool carrier;
++	sm->activity_ms = now_ms;	// the receiver stays awake (battery save)
++	switch (fs->state) {
++	case FS_COUNT: {
++		if (!sm->fs_counting) {
++			fsearch_count(sm);
++			break;
++		}
++		uint32_t hz = 0;
++		int8_t r = b->count_poll(&hz);
++		if (r == 0) {
++			break;
++		}
++		sm->fs_counting = false;
++		fs_act_t a = r > 0 ? freq_search_counted(fs, hz, board_in_band(hz, false), now_ms) : FS_ACT_COUNT;
++		if (a == FS_ACT_TUNE) {
++			fsearch_vfo(sm, fs->hz, &none, now_ms);
++			sm->fs_tuned_ms = now_ms;
++		} else if (a == FS_ACT_BAND && fsearch_next_band(sm, now_ms)) {
++			fsearch_count(sm);	// tuned: count through the new band's input
++		} else {
++			fsearch_count(sm);
++		}
++		break;
++	}
++	case FS_CHECK:
++		if (now_ms - sm->fs_tuned_ms >= FS_SETTLE_MS) {
++			fs_act_t a = freq_search_checked(fs, sm->view.rssi_dbm, now_ms);
++			while (a == FS_ACT_TUNE && !board_in_band(fs->hz, false)) {
++				a = freq_search_checked(fs, INT16_MIN, now_ms);	// a fraction the receiver can't tune
++			}
++			if (a == FS_ACT_COUNT) {
++				fsearch_count(sm);
++			} else if (a == FS_ACT_TUNE) {
++				fsearch_vfo(sm, fs->hz, &none, now_ms);
++				sm->fs_tuned_ms = now_ms;
++			}
++		}
++		break;
++	case FS_TONE:
++		if (now_ms - sm->fs_tone_ms >= 100u) {
++			fs_tone_read_t r = { 0, false, 0 };
++			sm->fs_tone_ms = now_ms;
++			if (!b->tone(&r)) {
++				r = (fs_tone_read_t){ 0, false, 0 };
++			}
++			freq_search_tone(fs, &r, now_ms);
++			if (fs->state == FS_PROBE) {
++				subtone_t t = freq_search_probe_tone(fs);
++				fsearch_probe(sm, &t, now_ms);
++			}
++		}
++		break;
++	case FS_PROBE:
++		// The readouts found no tone: the receiver's tone squelch tries the high CTCSS tones one at a time
++		// The carrier by the noise reading, or by the RSSI allowing for the gain cut: a radio across the room read
++		// under FS_RSSI_MIN with the cut on and the probe waited as if it had let go (#1418)
++		carrier = carrier_heard(sm, sm->view.noise) ||
++			  sm->view.rssi_dbm >= FS_RSSI_MIN - (sm->fs_cut && b->attenuate != NULL ? FS_CUT_DB : 0);
++		if (freq_search_probed(fs, sm->view.tone_ok, carrier, now_ms) == FS_ACT_TONE) {
++			subtone_t t = freq_search_probe_tone(fs);
++			fsearch_probe(sm, &t, now_ms);
++		} else if (fs->state == FS_FOUND && fs->tone.type == TONE_NONE) {
++			fsearch_probe(sm, &none, now_ms);	// none heard: the receiver without a tone again
++		}
++		break;
++	default:
++		break;
++	}
++	// The gain cut is on exactly while the tone is read and probed: the RSSI at the result is read before it
++	fsearch_cut(sm, fs->state == FS_TONE || fs->state == FS_PROBE);
++	if (fs->state != state || fs->counts != counts) {
++		fsearch_publish(sm);
++	}
++}
++#endif
++
+ void radio_sm_poll(radio_sm_t *sm, uint32_t now_ms)
+ {
+ #if CONFIG_MONITOR_SCAN
+@@ -12699,6 +12966,12 @@ void radio_sm_poll(radio_sm_t *sm, uint32_t now_ms)
+ 	}
+ #endif
+ #endif
++#if CONFIG_FREQ_SEARCH
++	if (sm->fsearch.state != FS_OFF && !sm->ptt && sm->view.state != RS_TX && sm->view.state != RS_TX_DENIED &&
++	    !sm->hotspot) {
++		fsearch_service(sm, now_ms);
++	}
++#endif
+ #if CONFIG_VOX
+ 	vox_poll(sm, now_ms);
+ 	if (vox_enabled(sm) != sm->view.vox_on) {
+diff --git a/core/radio/radio_sm.h b/core/radio/radio_sm.h
+index 86b604b..9665164 100644
+--- a/core/radio/radio_sm.h
++++ b/core/radio/radio_sm.h
+@@ -18,6 +18,7 @@
+ #endif
+ #endif
+ #include "radio/scan.h"
++#include "radio/freq_search.h"
+ #include "radio/battery.h"
+ #include "radio/morse.h"
+ #if CONFIG_CW
+@@ -226,6 +227,9 @@ typedef enum {
+ #endif
+ 	RREQ_MONITOR_TOGGLE,	// FM latch: arg 1 from a held Monitor key, 0 from an ordinary press/hold
+ 	RREQ_SCOPE,		// Capsule+ band scope: arg low Hz (0: stop), arg2 n << 24 | step Hz (stop: the VFO's new Hz, 0 none)
++#if CONFIG_FREQ_SEARCH
++	RREQ_FREQ_SEARCH,	// the frequency search: arg radio_fsearch_cmd_t (radio.h)
++#endif
+ } radio_req_type_t;
+ 
+ #if CONFIG_MONITOR_SCAN
+@@ -475,6 +479,19 @@ typedef struct {
+ 	bool dual_peek_heard;
+ 	uint32_t dual_wait_ms;
+ #endif
++#endif
++#if CONFIG_FREQ_SEARCH
++	// The frequency search (radio-features.md 2.3): the engine, whether a count runs, when the tune settles, and where
++	// the radio was when it started (Back puts it there again)
++	freq_search_t fsearch;
++	bool fs_counting;
++	uint32_t fs_tuned_ms;
++	uint32_t fs_tone_ms;	// the last tone reading
++	bool fs_cut;		// the board's gain cut is on (hal_freq_search_t.attenuate)
++	bool fs_origin_vfo;
++	channel_t fs_origin_vfo_ch;
++	bool fs_origin_seeded;
++	uint8_t fs_origin_am_mask;
+ #endif
+ 	batt_t batt;
+ 	uint32_t batt_ms;		// last battery reading
+diff --git a/core/radio/radio_task.c b/core/radio/radio_task.c
+index 5f36ff7..3ddae88 100644
+--- a/core/radio/radio_task.c
++++ b/core/radio/radio_task.c
+@@ -78,6 +78,9 @@ static uint32_t settings_sent, settings_taken, settings_published;
+ #if CONFIG_DMR
+ static char shared_dmr_text[DMR_IDDB_TEXT_MAX + 1];
+ #endif
++#if CONFIG_FREQ_SEARCH && defined(RADIO_VIEW_SECTION)
++__attribute__((section(RADIO_VIEW_SECTION), aligned(4)))
++#endif
+ static radio_view_t shared_view;	// the published copy, under view_lock
+ #if CONFIG_CW
+ static char cw_pending_text[MORSE_TEXT_MAX];	// one text submission at a time, under view_lock
+@@ -504,6 +507,7 @@ void radio_core_start(void)
+ #if CONFIG_YSF
+ 	memset(&shared_ysf_wx, 0, sizeof(shared_ysf_wx));
+ #endif
++	memset(&shared_view, 0, sizeof(shared_view)); // also initialize NOLOAD modem SRAM before publishing
+ 	view_lock = xSemaphoreCreateMutex();
+ 	requests = xQueueCreate(RADIO_QUEUE_LEN, sizeof(radio_req_t));
+ 	configASSERT(view_lock != NULL && requests != NULL);
+@@ -1103,6 +1107,9 @@ void radio_req_scope(uint32_t lo_hz, uint32_t step_hz, uint8_t n, uint32_t tune_
+ 		post_pair(RREQ_SCOPE, (int32_t)lo_hz, (uint32_t)n << 24 | (step_hz & 0xFFFFFFu), 0);
+ }
+ void radio_req_scan_dual(uint16_t pos) { post_pair(RREQ_SCAN, RSCAN_DUAL, pos, 0); }
++#if CONFIG_FREQ_SEARCH
++void radio_req_freq_search(uint8_t cmd) { post(RREQ_FREQ_SEARCH, cmd, 0); }
++#endif
+ bool radio_dtmf_ready(void)
+ {
+ 	return dtmf_ready;
+diff --git a/core/ui/lang/es.po b/core/ui/lang/es.po
+index 5785cdc..0007b88 100644
+--- a/core/ui/lang/es.po
++++ b/core/ui/lang/es.po
+@@ -7276,3 +7276,59 @@ msgstr "Zona no legible por esta radio"
+ msgctxt "SHARE_ERR_OFFER_GONE"
+ msgid "The offer is gone"
+ msgstr "La oferta ya no existe"
++
++#: core/ui/ui_menus.c
++msgctxt "FSEARCH_LABEL_FREQUENCY"
++msgid "Frequency"
++msgstr "Frecuencia"
++
++#: core/ui/ui_menus.c
++msgctxt "FSEARCH_LABEL_TONE"
++msgid "Tone"
++msgstr "Tono"
++
++#: core/ui/ui_menus.c
++msgctxt "FSEARCH_LABEL_SIGNAL"
++msgid "Signal"
++msgstr "Señal"
++
++#: core/ui/ui_menus.c
++msgctxt "FSEARCH_ROW_USE_IN_VFO"
++msgid "Use in VFO"
++msgstr "Usar en el VFO"
++
++#: core/ui/ui_menus.c
++msgctxt "FSEARCH_ROW_SEARCH_AGAIN"
++msgid "Search again"
++msgstr "Buscar de nuevo"
++
++#: core/ui/ui_menus.c
++msgctxt "FSEARCH_STATE_SEARCHING"
++msgid "Searching"
++msgstr "Buscando"
++
++#: core/ui/ui_menus.c
++msgctxt "FSEARCH_STATE_READING"
++msgid "Reading"
++msgstr "Leyendo"
++
++#: core/ui/ui_menus.c
++msgctxt "FSEARCH_TOAST_VFO_SET"
++msgid "VFO set"
++msgstr "VFO ajustado"
++
++#: core/ui/ui_menus.c
++msgctxt "FSEARCH_BODY_KEY_NEARBY"
++msgid "Key a radio nearby"
++msgstr "Transmita con una radio cerca"
++
++#: core/ui/ui_menus.c
++msgctxt "TITLE_FREQ_SEARCH"
++msgid "Frequency search"
++msgstr "Buscar frecuencia"
++
++
++#: core/ui/ui_menus.c
++msgctxt "WHY_FSEARCH_NOT_HERE"
++msgid "Frequency search: not on this radio"
++msgstr "Buscar frecuencia: no en esta radio"
+diff --git a/core/ui/lang/fr.po b/core/ui/lang/fr.po
+index 6a07389..300fc8c 100644
+--- a/core/ui/lang/fr.po
++++ b/core/ui/lang/fr.po
+@@ -7276,3 +7276,59 @@ msgstr "Zone non lue radio"
+ msgctxt "SHARE_ERR_OFFER_GONE"
+ msgid "The offer is gone"
+ msgstr "L'offre a expiré"
++
++#: core/ui/ui_menus.c
++msgctxt "FSEARCH_LABEL_FREQUENCY"
++msgid "Frequency"
++msgstr "Fréquence"
++
++#: core/ui/ui_menus.c
++msgctxt "FSEARCH_LABEL_TONE"
++msgid "Tone"
++msgstr "Tonalité"
++
++#: core/ui/ui_menus.c
++msgctxt "FSEARCH_LABEL_SIGNAL"
++msgid "Signal"
++msgstr "Signal"
++
++#: core/ui/ui_menus.c
++msgctxt "FSEARCH_ROW_USE_IN_VFO"
++msgid "Use in VFO"
++msgstr "Utiliser dans le VFO"
++
++#: core/ui/ui_menus.c
++msgctxt "FSEARCH_ROW_SEARCH_AGAIN"
++msgid "Search again"
++msgstr "Chercher à nouveau"
++
++#: core/ui/ui_menus.c
++msgctxt "FSEARCH_STATE_SEARCHING"
++msgid "Searching"
++msgstr "Recherche"
++
++#: core/ui/ui_menus.c
++msgctxt "FSEARCH_STATE_READING"
++msgid "Reading"
++msgstr "Lecture"
++
++#: core/ui/ui_menus.c
++msgctxt "FSEARCH_TOAST_VFO_SET"
++msgid "VFO set"
++msgstr "VFO réglé"
++
++#: core/ui/ui_menus.c
++msgctxt "FSEARCH_BODY_KEY_NEARBY"
++msgid "Key a radio nearby"
++msgstr "Émettez avec une radio proche"
++
++#: core/ui/ui_menus.c
++msgctxt "TITLE_FREQ_SEARCH"
++msgid "Frequency search"
++msgstr "Recherche de fréquence"
++
++
++#: core/ui/ui_menus.c
++msgctxt "WHY_FSEARCH_NOT_HERE"
++msgid "Frequency search: not on this radio"
++msgstr "Recherche de fréquence : non disponible"
+diff --git a/core/ui/lang/it.po b/core/ui/lang/it.po
+index 1c72756..8faa9e2 100644
+--- a/core/ui/lang/it.po
++++ b/core/ui/lang/it.po
+@@ -7276,3 +7276,59 @@ msgstr "Zona non leggibile qui"
+ msgctxt "SHARE_ERR_OFFER_GONE"
+ msgid "The offer is gone"
+ msgstr "L'offerta non c'è più"
++
++#: core/ui/ui_menus.c
++msgctxt "FSEARCH_LABEL_FREQUENCY"
++msgid "Frequency"
++msgstr "Frequenza"
++
++#: core/ui/ui_menus.c
++msgctxt "FSEARCH_LABEL_TONE"
++msgid "Tone"
++msgstr "Tono"
++
++#: core/ui/ui_menus.c
++msgctxt "FSEARCH_LABEL_SIGNAL"
++msgid "Signal"
++msgstr "Segnale"
++
++#: core/ui/ui_menus.c
++msgctxt "FSEARCH_ROW_USE_IN_VFO"
++msgid "Use in VFO"
++msgstr "Usa nel VFO"
++
++#: core/ui/ui_menus.c
++msgctxt "FSEARCH_ROW_SEARCH_AGAIN"
++msgid "Search again"
++msgstr "Cerca di nuovo"
++
++#: core/ui/ui_menus.c
++msgctxt "FSEARCH_STATE_SEARCHING"
++msgid "Searching"
++msgstr "Ricerca"
++
++#: core/ui/ui_menus.c
++msgctxt "FSEARCH_STATE_READING"
++msgid "Reading"
++msgstr "Lettura"
++
++#: core/ui/ui_menus.c
++msgctxt "FSEARCH_TOAST_VFO_SET"
++msgid "VFO set"
++msgstr "VFO impostato"
++
++#: core/ui/ui_menus.c
++msgctxt "FSEARCH_BODY_KEY_NEARBY"
++msgid "Key a radio nearby"
++msgstr "Trasmetti con una radio vicina"
++
++#: core/ui/ui_menus.c
++msgctxt "TITLE_FREQ_SEARCH"
++msgid "Frequency search"
++msgstr "Cerca frequenza"
++
++
++#: core/ui/ui_menus.c
++msgctxt "WHY_FSEARCH_NOT_HERE"
++msgid "Frequency search: not on this radio"
++msgstr "Cerca frequenza: non su questa radio"
+diff --git a/core/ui/lang/zh.po b/core/ui/lang/zh.po
+index 78a017a..9a525c3 100644
+--- a/core/ui/lang/zh.po
++++ b/core/ui/lang/zh.po
+@@ -7278,3 +7278,59 @@ msgstr "本机无法识别该区域"
+ msgctxt "SHARE_ERR_OFFER_GONE"
+ msgid "The offer is gone"
+ msgstr "该邀请已失效"
++
++#: core/ui/ui_menus.c
++msgctxt "FSEARCH_LABEL_FREQUENCY"
++msgid "Frequency"
++msgstr "频率"
++
++#: core/ui/ui_menus.c
++msgctxt "FSEARCH_LABEL_TONE"
++msgid "Tone"
++msgstr "亚音"
++
++#: core/ui/ui_menus.c
++msgctxt "FSEARCH_LABEL_SIGNAL"
++msgid "Signal"
++msgstr "信号"
++
++#: core/ui/ui_menus.c
++msgctxt "FSEARCH_ROW_USE_IN_VFO"
++msgid "Use in VFO"
++msgstr "用于 VFO"
++
++#: core/ui/ui_menus.c
++msgctxt "FSEARCH_ROW_SEARCH_AGAIN"
++msgid "Search again"
++msgstr "重新搜索"
++
++#: core/ui/ui_menus.c
++msgctxt "FSEARCH_STATE_SEARCHING"
++msgid "Searching"
++msgstr "搜索中"
++
++#: core/ui/ui_menus.c
++msgctxt "FSEARCH_STATE_READING"
++msgid "Reading"
++msgstr "读取中"
++
++#: core/ui/ui_menus.c
++msgctxt "FSEARCH_TOAST_VFO_SET"
++msgid "VFO set"
++msgstr "VFO 已设置"
++
++#: core/ui/ui_menus.c
++msgctxt "FSEARCH_BODY_KEY_NEARBY"
++msgid "Key a radio nearby"
++msgstr "请用另一台电台在近处发射"
++
++#: core/ui/ui_menus.c
++msgctxt "TITLE_FREQ_SEARCH"
++msgid "Frequency search"
++msgstr "频率搜索"
++
++
++#: core/ui/ui_menus.c
++msgctxt "WHY_FSEARCH_NOT_HERE"
++msgid "Frequency search: not on this radio"
++msgstr "频率搜索：本机不支持"
+diff --git a/core/ui/ui_app.c b/core/ui/ui_app.c
+index 5380745..528d855 100644
+--- a/core/ui/ui_app.c
++++ b/core/ui/ui_app.c
+@@ -179,7 +179,7 @@ static void update_focus_target(void)
+ 		ui_svc_focus_target(0, false);
+ }
+ 
+-#if CONFIG_BACKLIGHT_TEST || CONFIG_TONE_SCAN || CONFIG_STARTUP_PIN || CONFIG_MONITOR_SCAN || CONFIG_CW || CONFIG_SATELLITE_TLE
++#if CONFIG_BACKLIGHT_TEST || CONFIG_TONE_SCAN || CONFIG_STARTUP_PIN || CONFIG_MONITOR_SCAN || CONFIG_CW || CONFIG_SATELLITE_TLE || CONFIG_FREQ_SEARCH
+ // Screens from the top down to stack level `from` run their leave hooks.
+ static void left(uint8_t from)
+ {
+diff --git a/core/ui/ui_dual.c b/core/ui/ui_dual.c
+index 09121df..eacef2c 100644
+--- a/core/ui/ui_dual.c
++++ b/core/ui/ui_dual.c
+@@ -1190,6 +1190,19 @@ bool ui_dual_vfo_key(void)
+ // Every UI tick: which panes hear a call (both at once on a radio with two receivers), the last calls and their
+ // panes, the watch going on after a transmission. True: redraw
+ // Not inlined: its frame would add to ui_task's, which is on the UI's deepest drawing path (stack-check.md)
++// The frequency search stopped the watch for its own receiver (radio-features.md 2.3): started again here, the watch
++// took the receiver back every other step, the search never settled, and the other channel's calls played (#1418). It
++// comes back once the search ends
++static bool searching(const radio_view_t *v)
++{
++#if CONFIG_FREQ_SEARCH
++	return v->fs_state != 0;	// FS_OFF
++#else
++	(void)v;
++	return false;
++#endif
++}
++
+ __attribute__((noinline)) bool ui_dual_tick(const radio_view_t *v, uint32_t now)
+ {
+ 	ui_dual_t *d = dual();
+@@ -1226,7 +1239,7 @@ __attribute__((noinline)) bool ui_dual_tick(const radio_view_t *v, uint32_t now)
+ 		was_tx = true;
+ 	if (codeplug_serial() != cp_serial && !find_again(d))
+ 		return true;
+-	if (v->scan != 3 /* SCAN_DUAL */ && now - started_ms >= START_GRACE_MS && v->state != RS_TX) {
++	if (v->scan != 3 /* SCAN_DUAL */ && now - started_ms >= START_GRACE_MS && v->state != RS_TX && !searching(v)) {
+ 		if (!watch_again(d, v))
+ 			return true;
+ 		dirty = true;
+diff --git a/core/ui/ui_menus.c b/core/ui/ui_menus.c
+index 815c9db..b0b3338 100644
+--- a/core/ui/ui_menus.c
++++ b/core/ui/ui_menus.c
+@@ -36,6 +36,9 @@
+ #include "config.h"
+ #include "hal_time.h"
+ #include "radio/tones.h"
++#if CONFIG_FREQ_SEARCH
++#include "radio/freq_search.h"
++#endif
+ #include "radio/mic_gain.h"
+ #include "radio/digital_rx_trim.h"
+ #if CONFIG_DSTAR_TX_EQ
+@@ -8764,12 +8767,103 @@ static bool mixed_rx_start(void)
+ }
+ #endif
+ 
++// ======================= Frequency search (Tools, radio-features.md 2.3) =======================
++// Opening it starts the search; leaving it stops it and the radio goes back to where it was, unless Use in VFO kept
++// what it found
++#if CONFIG_FREQ_SEARCH
++enum { FS_ROW_FREQ, FS_ROW_TONE, FS_ROW_SIGNAL, FS_ROW_USE, FS_ROW_AGAIN, FS_ROW_COUNT };
++
++static bool fs_kept;	// Use in VFO: leaving doesn't stop the search (it ended keeping the result)
++
++static uint16_t fs_count(void) { return FS_ROW_COUNT; }
++
++static void fs_item(uint16_t i, ui_item_t *it)
++{
++	static const tr_id_t names[] = { TRN(FSEARCH_LABEL_FREQUENCY, "Frequency"), TRN(FSEARCH_LABEL_TONE, "Tone"),
++		TRN(FSEARCH_LABEL_SIGNAL, "Signal"), TRN(FSEARCH_ROW_USE_IN_VFO, "Use in VFO"),
++		TRN(FSEARCH_ROW_SEARCH_AGAIN, "Search again") };
++	const radio_view_t *v = ui_view();
++	bool found = v->fs_state == FS_FOUND;
++	str_copy(it->label, sizeof it->label, tr(names[i]));
++	sbuf_t b;
++	sb_init(&b, it->value, sizeof it->value);
++	switch (i) {
++	case FS_ROW_FREQ:
++		if (v->fs_state == FS_COUNT || v->fs_hz == 0) {
++			sb_str(&b, TR(FSEARCH_STATE_SEARCHING, "Searching"));
++		} else {
++			sb_freq(&b, v->fs_hz);
++		}
++		break;
++	case FS_ROW_TONE:
++		if (v->fs_state == FS_TONE || v->fs_state == FS_PROBE) {
++			sb_str(&b, TR(FSEARCH_STATE_READING, "Reading"));
++		} else if (found) {
++			if (v->fs_tone.type == TONE_NONE)
++				sb_str(&b, TR(VALUE_NONE, "None"));
++			else
++				sb_tone(&b, &v->fs_tone);
++		}
++		break;
++	case FS_ROW_SIGNAL:
++		if (found) {
++			sb_i32(&b, v->fs_rssi);
++			sb_str(&b, " dBm");
++		}
++		break;
++	case FS_ROW_USE:
++		if (!found)
++			it->flags |= UI_ITEM_DIM;
++		break;
++	default:
++		break;
++	}
++}
++
++static void fs_select(uint16_t i, bool hold)
++{
++	(void)hold;
++	if (i == FS_ROW_USE && ui_view()->fs_state == FS_FOUND) {
++		ui_svc_freq_search(RFS_KEEP);
++		fs_kept = true;
++		ui_go_home();
++		ui_toast(TR(FSEARCH_TOAST_VFO_SET, "VFO set"));
++	} else if (i == FS_ROW_AGAIN) {
++		ui_svc_freq_search(RFS_START);
++	}
++}
++
++static const char *fs_body(void)
++{
++	return ui_view()->fs_state == FS_FOUND ? NULL : TR(FSEARCH_BODY_KEY_NEARBY, "Key a radio nearby");
++}
++
++static void fs_enter(void)
++{
++	fs_kept = false;
++	ui_svc_freq_search(RFS_START);
++}
++
++static void fs_leave(void)
++{
++	if (!fs_kept)
++		ui_svc_freq_search(RFS_STOP);
++	fs_kept = false;
++}
++
++static const ui_scr_def_t fs_screen = {
++	.name = "fsearch", .flags = SF_LIST | SF_FIELD, .prefix = TRN(TITLE_FREQ_SEARCH, "Frequency search"),
++	.hint = TRN(HINT_OK_PICK_BACK, "OK pick  Back"),
++	.count = fs_count, .item = fs_item, .select = fs_select, .body = fs_body, .enter = fs_enter, .leave = fs_leave,
++};
++#endif
++
+ // ======================= Tools =======================
+ 
+ // Internal tool IDs stay independent of the shortcuts assigned to visible rows.
+ enum { T_SCAN, T_POSITION, T_HOTSPOT, T_USB_NET, T_SFR, T_ROAM, T_DIAG, T_APRS, T_BATTERY, T_ZONE_OFFER,
+        T_ZONE_SCAN, T_RX_EXT, T_VFO_SCAN_LOW, T_VFO_SCAN_HIGH, T_TONE_SCAN, T_RSSI_GRAPH, T_MONITOR_SCAN, T_CW,
+-       T_SATELLITE, T_NXDN_CHMAP, T_SCOPE, T_NEARBY, T_WIRESX, T_COUNT };
++       T_SATELLITE, T_NXDN_CHMAP, T_SCOPE, T_NEARBY, T_WIRESX, T_FREQ_SEARCH, T_COUNT };
+ 
+ // Defined with the generic settings groups below; appended to Tools so every existing tool keeps its number
+ #if CONFIG_SCAN && CONFIG_UI_SETTINGS
+@@ -8780,6 +8874,8 @@ static void zone_scan_open(void);
+ // input instead, is left out where the radio measures neither)
+ static bool tool_shown(uint16_t i)
+ {
++	if (i == T_FREQ_SEARCH)
++		return CONFIG_FREQ_SEARCH;
+ 	if (i == T_NXDN_CHMAP) {
+ #if UI_CHMAP
+ 		return ui_view()->ch.mode == RADIO_MODE_NXDN;	// on an NXDN channel or VFO
+@@ -8892,6 +8988,7 @@ static void tools_item(uint16_t row, ui_item_t *it)
+ #endif
+ 		[T_SCOPE] = TRN(SCOPE_TITLE, "Band scope"),
+ 		[T_NEARBY] = TRN(NEARBY_TITLE, "Nearby repeaters"),
++		[T_FREQ_SEARCH] = TRN(TITLE_FREQ_SEARCH, "Frequency search"),
+ #if CONFIG_YSF
+ 		[T_WIRESX] = TRX(YSF_WX_TITLE, "WIRES-X"),
+ #endif
+@@ -8906,6 +9003,12 @@ static void tools_item(uint16_t row, ui_item_t *it)
+ 	sbuf_t b;
+ 	sb_init(&b, it->value, sizeof it->value);
+ 	switch (i) {
++#if CONFIG_FREQ_SEARCH
++	case T_FREQ_SEARCH:
++		if (!ui_svc_freq_search_available())
++			it->flags |= UI_ITEM_DIM;
++		break;
++#endif
+ 	case T_SCAN:
+ #if CONFIG_DUAL_WATCH
+ 		if (ui_st.dual.on) {
+@@ -8984,6 +9087,14 @@ static void tools_select(uint16_t row, bool hold)
+ {
+ 	uint16_t tool = tools_row(row);
+ 	switch (tool) {
++#if CONFIG_FREQ_SEARCH
++	case T_FREQ_SEARCH:
++		if (ui_svc_freq_search_available())
++			ui_push(SCR_FREQ_SEARCH, 0);
++		else
++			ui_toast(TR(WHY_FSEARCH_NOT_HERE, "Frequency search: not on this radio"));
++		break;
++#endif
+ #if UI_CHMAP
+ 	case T_NXDN_CHMAP:
+ 		ui_push(SCR_NXDN_CHMAP, 0);
+@@ -12443,4 +12554,7 @@ const ui_scr_def_t *const ui_scr[SCR_COUNT] = {
+ 	[SCR_DUAL] = &ui_dual_screen, [SCR_DUAL_PICK] = &ui_dual_pick_screen,
+ 	[SCR_DUAL_ZONE] = &ui_dual_zone_screen,
+ #endif
++#if CONFIG_FREQ_SEARCH
++	[SCR_FREQ_SEARCH] = &fs_screen,
++#endif
+ };
+diff --git a/core/ui/ui_nav.h b/core/ui/ui_nav.h
+index 6dbf464..9f9a28b 100644
+--- a/core/ui/ui_nav.h
++++ b/core/ui/ui_nav.h
+@@ -47,6 +47,9 @@ typedef enum {
+ 	SCR_SATELLITE_PASSES,		// Tools > Satellite: predict and select the next installed-TLE passes
+ 	SCR_SATELLITE,			// selected satellite: live pass details and tracking controls
+ 	SCR_SATELLITE_TEXT,		// one 69-character TLE line
++#if CONFIG_FREQ_SEARCH
++	SCR_FREQ_SEARCH,		// Tools > Frequency search (radio-features.md 2.3)
++#endif
+ #if CONFIG_BACKLIGHT_TEST
+ 	SCR_BL_TEST,			// Settings > Advanced > Backlight tests
+ #endif
+diff --git a/core/ui/ui_svc.h b/core/ui/ui_svc.h
+index cfb5ac9..cb6fe7f 100644
+--- a/core/ui/ui_svc.h
++++ b/core/ui/ui_svc.h
+@@ -185,6 +185,12 @@ bool ui_svc_save_talk_target(uint32_t id, bool private_call);
+ 
+ // --- Scan (radio-features). Whether a scan runs is radio_view_t.scan ---
+ bool ui_svc_scan(bool on);			// on: the zone (in the VFO: the band); off: stop where it is
++#if CONFIG_FREQ_SEARCH
++// The frequency search (radio-features.md 2.3; the radio view's fs_* show it): whether this radio has it, and
++// radio_fsearch_cmd_t START / STOP / KEEP
++bool ui_svc_freq_search_available(void);
++void ui_svc_freq_search(uint8_t cmd);
++#endif
+ bool ui_svc_scan_skip(uint32_t target);			// nuisance delete of the channel that stopped the scan
+ // Dual watch (docs/ux/dual-watch.md): two channels, each a channel of any zone or the VFO. ref[sel] is the selected
+ // one: PTT transmits on it (and the watch goes on after), keys and quick settings act on it. NULL refs stop the
+diff --git a/core/ui/ui_svc_radio.c b/core/ui/ui_svc_radio.c
+index c1deea5..913113e 100644
+--- a/core/ui/ui_svc_radio.c
++++ b/core/ui/ui_svc_radio.c
+@@ -485,6 +485,18 @@ bool ui_svc_talk_to(uint32_t id, bool private_call, uint8_t life)
+ }
+ #endif
+ 
++#if CONFIG_FREQ_SEARCH
++bool ui_svc_freq_search_available(void)
++{
++	return board.freq_search != NULL && board.freq_search->available();
++}
++
++void ui_svc_freq_search(uint8_t cmd)
++{
++	radio_req_freq_search(cmd);
++}
++#endif
++
+ #if CONFIG_SCAN
+ // The UI only asks for "on" when its copy of view.scan says the radio isn't scanning, so TOGGLE starts the zone
+ // scan (or the VFO band scan in the VFO) the way the radio core chooses
+diff --git a/drivers/rf/fd6818/fd6818.c b/drivers/rf/fd6818/fd6818.c
+index 7829c8d..8d12dd3 100644
+--- a/drivers/rf/fd6818/fd6818.c
++++ b/drivers/rf/fd6818/fd6818.c
+@@ -555,3 +555,68 @@ void fd6818_dmr_burst_at(fd6818_t *dev, bool tx, uint16_t rx_bw, uint32_t hz)
+ 	}
+ 	fd6818_dmr_burst(dev, tx, rx_bw);
+ }
++
++#if CONFIG_FREQ_SEARCH
++bool fd6818_count_available(fd6818_t *dev)
++{
++	return fd6818_read(dev, FD6818_REG_ID) == FD6818_ID_BK4819;
++}
++
++void fd6818_count_start(fd6818_t *dev)
++{
++	uint16_t r = fd6818_read(dev, FD6818_REG_COUNT);
++	if (dev->count_32 == 0) {
++		dev->count_32 = (uint16_t)((r & ~0xC001u) | 0x8000u);	// b15 marks it saved (the 0.2 s time is 00)
++	}
++	uint16_t base = (uint16_t)(dev->count_32 & ~0xC001u);
++	fd6818_write(dev, FD6818_REG_COUNT, base);		// a count starts on b0 going to 1
++	fd6818_write(dev, FD6818_REG_COUNT, (uint16_t)(base | 1u));
++}
++
++int8_t fd6818_count_poll(fd6818_t *dev, uint32_t *hz)
++{
++	if (dev->count_32 == 0) {
++		return -1;
++	}
++	uint16_t hi = fd6818_read(dev, FD6818_REG_COUNT_HI);
++	if (hi & 0x8000u) {
++		return 0;
++	}
++	uint16_t lo = fd6818_read(dev, FD6818_REG_COUNT_LO);
++	*hz = ((((uint32_t)hi & 0x7FFu) << 16) | lo) * 10u;
++	fd6818_write(dev, FD6818_REG_COUNT, (uint16_t)(dev->count_32 & ~0xC001u));	// counting off until the next
++	return 1;
++}
++
++void fd6818_count_stop(fd6818_t *dev)
++{
++	if (dev->count_32 != 0) {
++		fd6818_write(dev, FD6818_REG_COUNT, (uint16_t)(dev->count_32 & ~0xC001u));
++		dev->count_32 = 0;
++	}
++}
++
++void fd6818_tone_read(fd6818_t *dev, uint16_t *ctcss_x10, bool *dcs, uint32_t *dcs_bits)
++{
++	uint16_t ctc = fd6818_read(dev, FD6818_REG_CTC_READ);
++	// Hz x 10 = word / 2.064888 (the inverse of subaudio_ctcss_word), rounded
++	*ctcss_x10 = (ctc & 0x8000u) ? 0u : (uint16_t)(((uint64_t)(ctc & 0x1FFFu) * 125000u + 129055u) / 258111u);
++	uint16_t hi = fd6818_read(dev, FD6818_REG_DCS_READ_HI);
++	*dcs = !(hi & 0x8000u);
++	*dcs_bits = 0;
++	if (*dcs) {
++		uint16_t lo = fd6818_read(dev, FD6818_REG_DCS_READ_LO);
++		*dcs_bits = ((uint32_t)(hi & 0xFFFu) << 12) | (lo & 0xFFFu);
++	}
++}
++void fd6818_gain_cut(fd6818_t *dev, bool on)
++{
++	if (on && dev->cut_13 == 0) {
++		dev->cut_13 = (uint16_t)(fd6818_read(dev, FD6818_REG_GAIN) | 0x8000u);	// b15 marks it saved (0x13 is 10 bits)
++		fd6818_write(dev, FD6818_REG_GAIN, FD6818_GAIN_CUT);
++	} else if (!on && dev->cut_13 != 0) {
++		fd6818_write(dev, FD6818_REG_GAIN, (uint16_t)(dev->cut_13 & 0x7FFFu));
++		dev->cut_13 = 0;
++	}
++}
++#endif
+diff --git a/drivers/rf/fd6818/fd6818.h b/drivers/rf/fd6818/fd6818.h
+index 794ec0b..6ac96c0 100644
+--- a/drivers/rf/fd6818/fd6818.h
++++ b/drivers/rf/fd6818/fd6818.h
+@@ -81,6 +81,10 @@ typedef struct {
+ 	uint16_t r13, r48, r4a;	// 0x13, 0x48 and 0x4A as they were before AM, written back when AM ends
+ 	fd6818_agc_t agc;
+ #endif
++#if CONFIG_FREQ_SEARCH
++	uint16_t count_32;	// 0x32 as it was before a count (fd6818_count_start); 0 none running
++	uint16_t cut_13;	// 0x13 as it was before fd6818_gain_cut; 0 none cut
++#endif
+ } fd6818_t;
+ 
+ // Registers with a known meaning
+@@ -107,6 +111,17 @@ typedef struct {
+ #define FD6818_REG_NOISE	0x65
+ #define FD6818_REG_RSSI		0x67
+ #define FD6818_REG_TONE1	0x71
++// The frequency counter and tone readouts of a chip that answers 0x4819 from register 0 (the BK4819's ID; BK4819
++// application note v1.0, section 20; radio-features.md 2.3)
++#define FD6818_REG_ID		0x00
++#define FD6818_ID_BK4819	0x4819u
++#define FD6818_REG_COUNT	0x32	// b0 start a count, b15:14 its time (00 0.2 s ... 11 1.6 s)
++#define FD6818_REG_COUNT_HI	0x0D	// b15 busy; b10:0 the count's high bits, 10 Hz units
++#define FD6818_REG_COUNT_LO	0x0E
++#define FD6818_REG_CTC_READ	0x68	// b15 1 = no tone yet; b12:0 the CTCSS heard, Hz x 20.64888
++#define FD6818_REG_DCS_READ_HI	0x69	// b15 1 = no code yet; b11:0 the received DCS bits' high half
++#define FD6818_REG_DCS_READ_LO	0x6A	// b11:0 the low half (the same register as FD6818_REG_GLITCH)
++#define FD6818_GAIN_CUT		0x0BFu	// 0x13 for the gain cut: 20 dB under the FM word 0x037E by the gain loop's table
+ 
+ // 0x30 states: always through idle between RX and TX (8.3). RX and TX are requests to fd6818_set_state: the variant's
+ // sequence ends in these words but may write more before them. dev->state holds the last word written
+@@ -279,4 +294,21 @@ bool fd6818_receiving_at(const fd6818_t *dev, uint32_t hz);
+ 
+ void fd6818_dmr_burst_at(fd6818_t *dev, bool tx, uint16_t rx_bw, uint32_t hz);
+ 
++#if CONFIG_FREQ_SEARCH
++// The frequency counter (hal_freq_search.h, radio-features.md 2.3), on a chip that answers FD6818_ID_BK4819. A count
++// takes about 0.24 s; the receiver stays tuned where it is. poll: 0 busy, 1 done (*hz the carrier in the chip's own
++// units, before any reference trim), -1 none running. stop puts 0x32 back (also when none runs)
++bool fd6818_count_available(fd6818_t *dev);
++void fd6818_count_start(fd6818_t *dev);
++int8_t fd6818_count_poll(fd6818_t *dev, uint32_t *hz);
++void fd6818_count_stop(fd6818_t *dev);
++// The tone readouts on the tuned carrier, with no tone set: *ctcss_x10 the frequency the CTCSS readout locked on
++// (Hz x 10, 0 none); *dcs whether the DCS readout has bits, *dcs_bits the 24 bits as received (the 23-bit word in some
++// rotation). Both are read: a DCS signal can lock the CTCSS readout on a low frequency
++void fd6818_tone_read(fd6818_t *dev, uint16_t *ctcss_x10, bool *dcs, uint32_t *dcs_bits);
++// The receiver's gain about 20 dB down (on), or back as it was (off): a carrier a few cm away overloads the receiver,
++// and the tone readout and squelch then miss the CTCSS tones above 183.5 Hz. FM only; a mode change writes 0x13 anew
++void fd6818_gain_cut(fd6818_t *dev, bool on);
++#endif
++
+ #endif
+diff --git a/hal/board.h b/hal/board.h
+index 7a88df1..94bb586 100644
+--- a/hal/board.h
++++ b/hal/board.h
+@@ -26,6 +26,7 @@
+ #include "hal_air.h"
+ #include "hal_baseband.h"
+ #include "hal_rx2.h"
++#include "hal_freq_search.h"
+ #include "hal_hwopt.h"
+ 
+ typedef struct {
+@@ -149,6 +150,9 @@ typedef struct {
+ 	const hal_gps_t *gps;
+ 	// Optional: a second receiver, so dual watch hears both channels at once (hal_rx2.h); NULL on one-receiver radios
+ 	const hal_rx2_t *rx2;
++	// Optional: the RF chip's frequency counter and tone readout for the frequency search (hal_freq_search.h,
++	// CONFIG_FREQ_SEARCH); NULL where the board has none
++	const hal_freq_search_t *freq_search;
+ 	// Optional: bench access to the radio's RF chip registers (the debug link's CHIP_REG, docs/spec/debuglink.md
+ 	// 3.24). chip and page are the board's numbering (its hardware page lists them), chip below 0xFF (the SoC's).
+ 	// Writes val when write, then sets *val to the register as read back (a write-only register: the value written).
+diff --git a/hal/hal_freq_search.h b/hal/hal_freq_search.h
+new file mode 100644
+index 0000000..c297c3c
+--- /dev/null
++++ b/hal/hal_freq_search.h
+@@ -0,0 +1,38 @@
++// SPDX-License-Identifier: MIT
++// Copyright (c) 2026 The RadioFoundry Authors
++// The frequency search's board side (docs/spec/radio-features.md 2.3): the RF chip's frequency counter and its tone
++// readout. board.freq_search is NULL on a board without them; the radio core (core/radio/freq_search.c and radio_sm.c)
++// does the rest. Called from the radio task only, while the receiver is in FM receive.
++#ifndef HAL_FREQ_SEARCH_H
++#define HAL_FREQ_SEARCH_H
++
++#include <stdint.h>
++#include <stdbool.h>
++
++// One reading of the receiver's tone readouts. Both are read: a DCS signal can make the CTCSS readout lock on a low
++// frequency (46.7 Hz from D332N), so the core weighs them
++typedef struct {
++	uint16_t ctcss_x10;	// the frequency the CTCSS readout has locked on, Hz x 10; 0 none
++	bool dcs;		// the DCS readout has bits
++	uint32_t dcs_bits;	// ... 24 of them as received: the 23-bit word in any rotation
++} fs_tone_read_t;
++
++typedef struct {
++	// Whether this unit's chip has the counter and readout (a board whose parts vary by batch checks at start-up)
++	bool (*available)(void);
++	// Start one count of the strongest carrier at the antenna (about 0.2 s; the receiver stays tuned where it is).
++	// False: the chip can't now
++	bool (*count_start)(void);
++	// The count: 0 still counting, 1 done (*hz the frequency, corrected for the board's reference trim as its own
++	// tuning is), -1 failed. The counter answers with a frequency even with nothing on air: the core checks it
++	int8_t (*count_poll)(uint32_t *hz);
++	// Stop a count and put what it changed back (also when none is running)
++	void (*count_stop)(void);
++	// The tone readouts on the carrier the receiver is tuned to, with no tone set. False: nothing to read
++	bool (*tone)(fs_tone_read_t *out);
++	// Optional (NULL: none): the receiver's gain some 20 dB down while the tone is read and probed, and back. A
++	// carrier right next to the radio overloads the receiver, and the high CTCSS tones are lost
++	void (*attenuate)(bool on);
++} hal_freq_search_t;
++
++#endif
+diff --git a/tests/host/Makefile b/tests/host/Makefile
+index 16d2f20..f66be52 100644
+--- a/tests/host/Makefile
++++ b/tests/host/Makefile
+@@ -369,7 +369,7 @@ T3RADIO := $(CORE)/radio/radio_trunk.c $(CORE)/radio/radio_trunk_cp.c $(CORE)/co
+            $(CORE)/dmr/trunk/t3_ms.c $(CORE)/dmr/trunk/t3_pdu.c $(CORE)/dmr/trunk/t3_sys.c \
+            $(CORE)/dmr/trunk/t3_plan.c sim/codeplug_copy_stub.c
+ # With the DMR call stack, the AMBE voice glue and the simulated modem behind board.dmr
+-RFEAT   := $(CORE)/radio/scan.c $(CORE)/radio/beep.c $(CORE)/radio/sigtone.c $(CORE)/radio/battery.c $(CORE)/radio/roam.c $(CORE)/radio/radio_am.c $(CORE)/radio/radio_bcast.c \
++RFEAT   := $(CORE)/radio/scan.c $(CORE)/radio/freq_search.c $(CORE)/radio/beep.c $(CORE)/radio/sigtone.c $(CORE)/radio/battery.c $(CORE)/radio/roam.c $(CORE)/radio/radio_am.c $(CORE)/radio/radio_bcast.c \
+            $(CORE)/radio/vibe.c $(CORE)/radio/mic_gain.c $(CORE)/radio/ref_trim.c $(CORE)/radio/pa_keyup.c $(CORE)/codeplug/codeplug_talk.c $(CORE)/codeplug/zone_shift.c \
+            $(CORE)/codeplug/zone_settle.c \
+            $(CORE)/radio/radio_sfr.c $(CORE)/radio/radio_cwid.c $(CORE)/radio/tx_limit.c $(T3RADIO)
+@@ -583,7 +583,7 @@ roamTest: $(ROAMT) $(wildcard $(CORE)/radio/*.h) $(wildcard $(CORE)/dmr/call/*.h
+ TESTS   += aprsRadioTest
+ FMONLY  := -DCONFIG_DMR=0 -DCONFIG_DMR_PRIVACY=0 -DCONFIG_DMR_TALKER_ALIAS=0 -DCONFIG_DMR_SMS=0 -DCONFIG_DMR_ARS=0 \
+            -DCONFIG_DMR_LRRP=0 -DCONFIG_DMR_SIGNALING=0 -DCONFIG_DMR_IP_GATEWAY=0 -DCONFIG_SFR=0 -DCONFIG_HOTSPOT=0
+-APRSRT  := aprsRadioTest.c $(CORE)/radio/radio_sm.c $(CORE)/codeplug/codeplug_keys.c $(CORE)/radio/tones.c $(CORE)/radio/tx_limit.c $(CORE)/radio/scan.c $(CORE)/radio/beep.c $(CORE)/radio/sigtone.c \
++APRSRT  := aprsRadioTest.c $(CORE)/radio/radio_sm.c $(CORE)/codeplug/codeplug_keys.c $(CORE)/radio/tones.c $(CORE)/radio/tx_limit.c $(CORE)/radio/scan.c $(CORE)/radio/freq_search.c $(CORE)/radio/beep.c $(CORE)/radio/sigtone.c \
+            $(CORE)/radio/vibe.c $(CORE)/codeplug/codeplug_talk.c $(CORE)/codeplug/zone_shift.c $(CORE)/codeplug/zone_settle.c \
+            $(CORE)/radio/battery.c $(CORE)/radio/morse.c $(CORE)/settings/settings.c $(CORE)/storage/storage.c \
+            $(CORE)/radio/radio_am.c $(CORE)/radio/radio_bcast.c $(CORE)/aprs/aprs.c $(CORE)/aprs/aprs_ax25.c $(CORE)/aprs/aprs_dmr.c $(CORE)/aprs/aprs_host.c $(APRSLIB) \
+@@ -2176,3 +2176,8 @@ run: run-hrc-fm-rx
+ run-hrc-fm-rx: hrc7000FmRxTest
+ 	./hrc7000FmRxTest
+ .PHONY: run-hrc-fm-rx
++
++# The frequency search engine (docs/spec/radio-features.md 2.3): count, check, tone; DCS words against the driver's
++TESTS   += freqSearchTest
++freqSearchTest: freqSearchTest.c $(CORE)/radio/freq_search.c $(CORE)/radio/freq_search.h $(CORE)/radio/tones.c $(SUBAUDIO)
++	$(CC) $(CFLAGS) -DCONFIG_FREQ_SEARCH=1 -I$(ROOT)/hal -Wshadow -o $@ freqSearchTest.c $(CORE)/radio/freq_search.c $(CORE)/radio/tones.c $(SUBAUDIO)
+diff --git a/tests/host/freqSearchTest.c b/tests/host/freqSearchTest.c
+new file mode 100644
+index 0000000..e950c08
+--- /dev/null
++++ b/tests/host/freqSearchTest.c
+@@ -0,0 +1,408 @@
++// SPDX-License-Identifier: MIT
++// Copyright (c) 2026 The RadioFoundry Authors
++// The frequency search engine (core/radio/freq_search.c, docs/spec/radio-features.md 2.3): the count, check and tone
++// steps, the CTCSS rounding and the DCS decoding. The DCS words are readings from a radio's tone readout while another
++// radio sent D023N (hardware-dm32.md 8.4)
++#include <stdio.h>
++#include "radio/freq_search.h"
++#include "radio/tones.h"
++#include "rf/subaudio/subaudio.h"
++
++// Readings from a radio (radio-features.md 2.3, the first board measured) while another radio sent each standard DCS
++// code: the code, then the readout's high and low 12 bits (0x69, 0x6A) at one read, in whatever rotation it was.
++// 0x68 (CTCSS) never read a tone between 60 and 260 Hz during them
++static const uint16_t dcs_reads[][3] = {
++	{ 0023, 0x027, 0xD8E }, { 0025, 0x75B, 0xC0A }, { 0026, 0x5D8, 0x16C }, { 0031, 0x7E0, 0x668 }, { 0032, 0x035, 0x7D6 },
++	{ 0036, 0x7D0, 0x3C2 }, { 0043, 0xB68, 0x23B }, { 0047, 0x7EC, 0x138 }, { 0051, 0x29F, 0x950 }, { 0053, 0x82B, 0x6AB },
++	{ 0054, 0x82C, 0xDE9 }, { 0065, 0xDD1, 0x835 }, { 0071, 0x839, 0xCF3 }, { 0072, 0x83A, 0xD27 }, { 0073, 0xB5C, 0xD07 },
++	{ 0074, 0x478, 0x3CE }, { 0114, 0xA13, 0x1AF }, { 0115, 0x4DE, 0x570 }, { 0116, 0xF83, 0x09D }, { 0122, 0xAED, 0x429 },
++	{ 0125, 0xDC2, 0xA87 }, { 0131, 0x2F4, 0xE16 }, { 0132, 0xB4C, 0xE61 }, { 0134, 0x6C2, 0xE2E }, { 0143, 0xBD4, 0x31B },
++	{ 0145, 0x5D0, 0xCAA }, { 0152, 0xEC8, 0x6A3 }, { 0155, 0x4D8, 0x6D8 }, { 0156, 0x4F0, 0xDD2 }, { 0162, 0x872, 0xD79 },
++	{ 0165, 0xAC7, 0x61D }, { 0172, 0x17E, 0x1E8 }, { 0174, 0x18B, 0x87C }, { 0205, 0xEE9, 0x885 }, { 0212, 0x88A, 0xB57 },
++	{ 0223, 0x449, 0xE8E }, { 0225, 0x512, 0xBD6 }, { 0226, 0x896, 0xF61 }, { 0243, 0xB8A, 0x38B }, { 0244, 0x290, 0xFD4 },
++	{ 0245, 0x1F1, 0x4B6 }, { 0246, 0xAB2, 0xC53 }, { 0251, 0xA9C, 0x4F1 }, { 0252, 0x362, 0xAB6 }, { 0255, 0xB22, 0xB5B },
++	{ 0261, 0x162, 0x5DE }, { 0263, 0xE88, 0xB3B }, { 0265, 0x791, 0x6B0 }, { 0266, 0x8B6, 0x9AD }, { 0271, 0x7CA, 0x45C },
++	{ 0274, 0x79A, 0xAA2 }, { 0306, 0x8C6, 0x19F }, { 0311, 0x2E3, 0x632 }, { 0315, 0x337, 0x634 }, { 0325, 0x8D5, 0x32D },
++	{ 0331, 0x8D9, 0x47D }, { 0332, 0xA5A, 0x91B }, { 0343, 0x38D, 0x4BC }, { 0346, 0xEA6, 0x399 }, { 0351, 0xB8E, 0x91D },
++	{ 0356, 0xDD5, 0x2A3 }, { 0364, 0x63D, 0x342 }, { 0365, 0x47A, 0xAF0 }, { 0371, 0xC47, 0xC95 }, { 0411, 0xB48, 0x4F7 },
++	{ 0412, 0x921, 0x5E7 }, { 0413, 0x0B7, 0xD32 }, { 0423, 0x139, 0x732 }, { 0431, 0x591, 0x9D8 }, { 0432, 0x7C8, 0xD62 },
++	{ 0445, 0xC49, 0x2FB }, { 0446, 0xA52, 0x4DD }, { 0452, 0x9F5, 0x255 }, { 0454, 0x5D2, 0x594 }, { 0455, 0x5B9, 0x2D2 },
++	{ 0462, 0x552, 0x64E }, { 0464, 0x13F, 0x49A }, { 0465, 0x5C9, 0xAE0 }, { 0466, 0x64D, 0xB70 }, { 0503, 0xA50, 0xDE3 },
++	{ 0506, 0xF89, 0x465 }, { 0516, 0x06E, 0x53A }, { 0523, 0x9A7, 0x595 }, { 0526, 0x956, 0x697 }, { 0532, 0xCAD, 0x0E3 },
++	{ 0546, 0xA59, 0x8CF }, { 0565, 0x975, 0x18F }, { 0606, 0xC35, 0xD99 }, { 0612, 0x662, 0xB38 }, { 0624, 0xACC, 0xA0F },
++	{ 0627, 0x970, 0x3F3 }, { 0631, 0x513, 0x33C }, { 0632, 0xC29, 0x9AF }, { 0654, 0x735, 0x930 }, { 0662, 0x364, 0x91E },
++	{ 0664, 0x4E6, 0xD1C }, { 0703, 0x70D, 0x15C }, { 0712, 0x9CA, 0x17B }, { 0723, 0x373, 0x13A }, { 0731, 0x764, 0xF24 },
++	{ 0732, 0xA76, 0x887 }, { 0734, 0x06D, 0x4EE }, { 0743, 0xCA6, 0xCF1 }, { 0754, 0x20F, 0x9EC },
++};
++// ... and while it sent each CTCSS tone (Hz x 10) the readout locked on: 0x68 words, up to eight
++static const struct { uint16_t tone; uint8_t n; uint16_t w[8]; } ctcss_reads[] = {
++	{ 670, 8, { 1383, 1383, 1383, 1383, 1386, 1381, 1384, 1383 } },
++	{ 693, 8, { 1427, 1432, 1432, 1430, 1430, 1430, 1432, 1428 } },
++	{ 719, 8, { 1483, 1483, 1482, 1483, 1483, 1489, 1490, 1485 } },
++	{ 744, 8, { 1541, 1536, 1538, 1535, 1536, 1534, 1534, 1534 } },
++	{ 770, 8, { 1589, 1588, 1589, 1591, 1590, 1588, 1586, 1588 } },
++	{ 797, 8, { 1646, 1644, 1645, 1643, 1642, 1650, 1645, 1644 } },
++	{ 825, 8, { 1703, 1702, 1702, 1703, 1702, 1703, 1701, 1711 } },
++	{ 854, 8, { 1762, 1762, 1762, 1762, 1762, 1762, 1766, 1765 } },
++	{ 885, 8, { 1826, 1825, 1825, 1829, 1827, 1824, 1825, 1827 } },
++	{ 915, 8, { 1888, 1888, 1891, 1888, 1888, 1888, 1888, 1888 } },
++	{ 948, 8, { 1957, 1954, 1958, 1957, 1967, 1956, 1955, 1962 } },
++	{ 974, 8, { 2010, 2012, 2010, 2007, 2013, 2007, 2010, 2011 } },
++	{ 1000, 8, { 2067, 2062, 2064, 2062, 2061, 2063, 2061, 2058 } },
++	{ 1035, 8, { 2136, 2138, 2133, 2136, 2135, 2142, 2136, 2135 } },
++	{ 1072, 8, { 2213, 2212, 2213, 2213, 2213, 2213, 2216, 2213 } },
++	{ 1109, 8, { 2289, 2289, 2289, 2289, 2285, 2291, 2289, 2285 } },
++	{ 1148, 8, { 2366, 2372, 2369, 2371, 2369, 2370, 2371, 2369 } },
++	{ 1188, 8, { 2452, 2452, 2451, 2452, 2452, 2456, 2452, 2455 } },
++	{ 1200, 8, { 2477, 2477, 2477, 2480, 2477, 2469, 2480, 2477 } },
++	{ 1230, 8, { 2535, 2538, 2539, 2539, 2539, 2538, 2538, 2539 } },
++	{ 1273, 8, { 2628, 2627, 2628, 2631, 2635, 2628, 2627, 2635 } },
++	{ 1318, 8, { 2720, 2718, 2721, 2717, 2721, 2721, 2721, 2725 } },
++	{ 1365, 8, { 2816, 2818, 2818, 2816, 2818, 2818, 2816, 2822 } },
++	{ 1413, 8, { 2937, 2908, 2933, 2912, 2924, 2932, 2915, 2908 } },
++	{ 1462, 8, { 3013, 3024, 3019, 3026, 3032, 3030, 2998, 3030 } },
++	{ 1500, 8, { 3096, 3097, 3095, 3108, 3114, 3109, 3109, 3080 } },
++	{ 1514, 8, { 3125, 3125, 3126, 3126, 3121, 3137, 3123, 3134 } },
++	{ 1567, 6, { 3242, 3247, 3229, 3234, 3236, 3230 } },
++	{ 1598, 8, { 3298, 3300, 3298, 3307, 3300, 3292, 3300, 3297 } },
++	{ 1622, 5, { 3348, 3339, 3348, 3341, 3339 } },
++	{ 1655, 5, { 3416, 3405, 3416, 3416, 3412 } },
++	{ 1679, 4, { 3466, 3467, 3474, 3464 } },
++	{ 1713, 3, { 3537, 3551, 3533 } },
++	{ 1738, 8, { 3587, 3587, 3587, 3596, 3569, 3589, 3589, 3537 } },
++	{ 1773, 8, { 3659, 3657, 3640, 3659, 3659, 3663, 3679, 3661 } },
++	{ 1799, 4, { 3715, 3738, 3715, 3715 } },
++	{ 1835, 8, { 3816, 3788, 3759, 3786, 3786, 3788, 3790, 3788 } },
++	{ 1899, 5, { 3921, 3923, 3881, 3921, 2615 } },
++	{ 1928, 6, { 3979, 3930, 3983, 3983, 3979, 3930 } },
++	{ 1995, 6, { 4122, 4122, 4118, 4120, 4120, 4116 } },
++	{ 2035, 6, { 4202, 4202, 4204, 4204, 4200, 4204 } },
++};
++
++static int failures;
++
++#define CHECK(cond) do { if (!(cond)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); failures++; } } while (0)
++
++static bool ctcss(freq_search_t *fs, uint16_t hz_x10, uint32_t now)
++{
++	fs_tone_read_t r = { hz_x10, false, 0 };
++	return freq_search_tone(fs, &r, now);
++}
++
++static bool dcs(freq_search_t *fs, uint16_t ctcss_x10, uint32_t bits, uint32_t now)
++{
++	fs_tone_read_t r = { ctcss_x10, true, bits };
++	return freq_search_tone(fs, &r, now);
++}
++
++static bool nothing(freq_search_t *fs, uint32_t now)
++{
++	fs_tone_read_t r = { 0, false, 0 };
++	return freq_search_tone(fs, &r, now);
++}
++
++static bool is_tone(subtone_t t, uint8_t type, uint16_t value)
++{
++	return t.type == type && t.value == value;
++}
++
++// Every code's word, against the driver's
++static void test_words(void)
++{
++	for (uint16_t code = 0; code < 512; code++) {
++		uint32_t w = subaudio_dcs_word(code);
++		subtone_t t;
++		CHECK(freq_search_dcs(w, &t));
++		// rotated, the same word still decodes
++		uint32_t rot = ((w << 7) | (w >> 16)) & 0x7FFFFFu;
++		subtone_t r;
++		CHECK(freq_search_dcs(rot, &r));
++		CHECK(r.type == t.type && r.value == t.value);
++	}
++}
++
++// The radio's readings of D023N: 0x69 bits 11:0 high, 0x6A bits 11:0 low, a new rotation each time
++static void test_dcs_readings(void)
++{
++	static const uint16_t rd[][2] = {
++		{ 0x004F, 0x0B1C }, { 0x0813, 0x0EC7 }, { 0x0381, 0x03EC }, { 0x08E0, 0x04FB }, { 0x0D8E, 0x004F },
++		{ 0x0F63, 0x0813 }, { 0x09F6, 0x0381 }, { 0x027D, 0x08E0 }, { 0x009F, 0x0638 },
++	};
++	for (unsigned i = 0; i < sizeof rd / sizeof rd[0]; i++) {
++		subtone_t t;
++		uint32_t bits = ((uint32_t)(rd[i][0] & 0xFFFu) << 12) | (rd[i][1] & 0xFFFu);
++		CHECK(freq_search_dcs(bits, &t));
++		CHECK(is_tone(t, TONE_DCS, 0023));	// not 047I, 340N, 375I, 707I or 766N, the same bits on air
++	}
++	// Inverted: the complement of D023N's word is D047N's, rotated (the two can't be told apart on air); the
++	// standard normal code wins
++	subtone_t t;
++	CHECK(freq_search_dcs(~subaudio_dcs_word(0023) & 0x7FFFFFu, &t));
++	CHECK(is_tone(t, TONE_DCS, 0047));
++	// Every standard inverted code is another standard code's normal word on air (D754I is D116N, D025I D244N), so
++	// the normal one always comes back
++	CHECK(freq_search_dcs(~subaudio_dcs_word(0754) & 0x7FFFFFu, &t));
++	CHECK(is_tone(t, TONE_DCS, 0116));
++	CHECK(freq_search_dcs(~subaudio_dcs_word(0025) & 0x7FFFFFu, &t));
++	CHECK(is_tone(t, TONE_DCS, 0244));
++	// Noise: bits with no marker anywhere decode to nothing
++	CHECK(!freq_search_dcs(0x000000u, &t));
++}
++
++static void test_ctcss(void)
++{
++	CHECK(is_tone(freq_search_ctcss(1000), TONE_CTCSS, 1000));
++	CHECK(is_tone(freq_search_ctcss(998), TONE_CTCSS, 1000));	// 99.8 Hz read: 100.0
++	CHECK(is_tone(freq_search_ctcss(1002), TONE_CTCSS, 1000));
++	CHECK(is_tone(freq_search_ctcss(670), TONE_CTCSS, 670));
++	CHECK(is_tone(freq_search_ctcss(2541), TONE_CTCSS, 2541));
++	CHECK(is_tone(freq_search_ctcss(1200), TONE_CTCSS, 1200));	// 1.0 % from 118.8: kept as read
++	CHECK(is_tone(freq_search_ctcss(1499), TONE_CTCSS, 1499));	// 150.0 sent, 149.9 read: 0.9 % from 151.4, kept
++}
++
++// The check at the count with rssi there, its fractions (half, a third) heard weak or out of band, then back on the
++// count: the result of that last call
++static fs_act_t checked(freq_search_t *fs, int16_t rssi, uint32_t *t)
++{
++	fs_act_t a = freq_search_checked(fs, rssi, *t += FS_SETTLE_MS);
++	while (a == FS_ACT_TUNE) {
++		a = freq_search_checked(fs, fs->hz == fs->count_hz ? rssi : -110, *t += FS_SETTLE_MS);
++	}
++	return a;
++}
++
++static void test_flow(void)
++{
++	freq_search_t fs;
++	uint32_t t = 1000;
++	freq_search_start(&fs, t);
++	CHECK(fs.state == FS_COUNT);
++	// Nothing on air: counts that differ keep counting
++	CHECK(freq_search_counted(&fs, 423642720u, true, t += 240) == FS_ACT_COUNT);
++	CHECK(freq_search_counted(&fs, 431118300u, true, t += 240) == FS_ACT_COUNT);
++	// Two that agree, but out of band: count again
++	CHECK(freq_search_counted(&fs, 300000000u, false, t += 240) == FS_ACT_COUNT);
++	CHECK(freq_search_counted(&fs, 300000100u, false, t += 240) == FS_ACT_COUNT);
++	// Two that agree in band: tune there, rounded to 100 Hz
++	CHECK(freq_search_counted(&fs, 446099840u, true, t += 240) == FS_ACT_COUNT);
++	CHECK(freq_search_counted(&fs, 446099850u, true, t += 240) == FS_ACT_TUNE);
++	CHECK(fs.state == FS_CHECK && fs.hz == 446099800u);
++	// Weak there: it was not a carrier, back to counting (and the next two must agree again)
++	CHECK(freq_search_checked(&fs, -110, t += FS_SETTLE_MS) == FS_ACT_COUNT);
++	CHECK(fs.state == FS_COUNT && fs.checks == 1);
++	CHECK(freq_search_counted(&fs, 446099840u, true, t += 240) == FS_ACT_COUNT);
++	CHECK(freq_search_counted(&fs, 446099860u, true, t += 240) == FS_ACT_TUNE);
++	// Strong: read the tone
++	CHECK(checked(&fs, -3, &t) == FS_ACT_NONE);
++	CHECK(fs.state == FS_TONE && fs.rssi == -3);
++	static const uint16_t reads[] = { 1000, 1002, 1000, 1001, 998, 1000, 1002, 1000 };
++	bool done = false;
++	for (unsigned i = 0; i < sizeof reads / sizeof reads[0] && !done; i++) {
++		done = ctcss(&fs, reads[i], t += 100);
++	}
++	CHECK(!done);
++	CHECK(nothing(&fs, t += FS_TONE_MS));	// time is up
++	CHECK(fs.state == FS_FOUND && is_tone(fs.tone, TONE_CTCSS, 1000));
++
++	// DCS: two readings of the same code decide it
++	freq_search_start(&fs, t);
++	freq_search_counted(&fs, 446100000u, true, t += 240);
++	freq_search_counted(&fs, 446100010u, true, t += 240);
++	checked(&fs, -20, &t);
++	dcs(&fs, 0, (0x0F63u << 12) | 0x0813u, t += 100);
++	dcs(&fs, 0, (0x0381u << 12) | 0x03ECu, t += 100);
++	CHECK(nothing(&fs, t += FS_TONE_MS));
++	CHECK(is_tone(fs.tone, TONE_DCS, 0023));
++
++	// No tone: a plain carrier
++	freq_search_start(&fs, t);
++	freq_search_counted(&fs, 146550000u, true, t += 240);
++	freq_search_counted(&fs, 146550200u, true, t += 240);
++	checked(&fs, -40, &t);
++	CHECK(!nothing(&fs, t += FS_TONE_MS));	// no tone read: the high tones are tried
++	CHECK(fs.state == FS_PROBE && is_tone(freq_search_probe_tone(&fs), TONE_CTCSS, 1862));
++	unsigned tried = 1;
++	while (fs.state == FS_PROBE) {
++		CHECK(freq_search_probed(&fs, false, true, t += FS_PROBE_MS / 2) == FS_ACT_NONE);	// half a dwell: wait
++		if (freq_search_probed(&fs, false, true, t += FS_PROBE_MS / 2) == FS_ACT_TONE)
++			tried++;
++	}
++	CHECK(tried == 15);	// 186.2 ... 254.1
++	CHECK(fs.state == FS_FOUND && fs.hz == 146550100u && fs.tone.type == TONE_NONE);
++
++	// A high tone the readout missed: the tone squelch hears 254.1 on the last try. A tone_ok right after the tone is
++	// set doesn't count (the squelch's state from before)
++	freq_search_start(&fs, t);
++	freq_search_counted(&fs, 446099800u, true, t += 240);
++	freq_search_counted(&fs, 446099810u, true, t += 240);
++	checked(&fs, -3, &t);
++	nothing(&fs, t += FS_TONE_MS);
++	CHECK(freq_search_probed(&fs, true, true, t += 50) == FS_ACT_NONE && fs.state == FS_PROBE);	// too soon: ignored
++	while (fs.state == FS_PROBE && freq_search_probe_tone(&fs).value != 2541)
++		freq_search_probed(&fs, false, true, t += FS_PROBE_MS);
++	CHECK(fs.state == FS_PROBE);
++	freq_search_probed(&fs, false, true, t += FS_PROBE_SETTLE_MS);
++	CHECK(freq_search_probed(&fs, true, true, t += 100) == FS_ACT_NONE);
++	CHECK(fs.state == FS_FOUND && is_tone(fs.tone, TONE_CTCSS, 2541));
++
++	// A short gap in the key-up holds the tone being tried: 186.2 isn't skipped while the carrier is away
++	freq_search_start(&fs, t);
++	freq_search_counted(&fs, 446099800u, true, t += 240);
++	freq_search_counted(&fs, 446099810u, true, t += 240);
++	checked(&fs, -3, &t);
++	nothing(&fs, t += FS_TONE_MS);
++	CHECK(fs.state == FS_PROBE && freq_search_probe_tone(&fs).value == 1862);
++	for (unsigned i = 0; i < 9; i++)
++		CHECK(freq_search_probed(&fs, false, false, t += 100) == FS_ACT_NONE);	// 0.9 s without carrier
++	CHECK(fs.state == FS_PROBE && freq_search_probe_tone(&fs).value == 1862);
++	freq_search_probed(&fs, false, true, t += FS_PROBE_SETTLE_MS);
++	CHECK(freq_search_probed(&fs, true, true, t += 100) == FS_ACT_NONE);
++	CHECK(fs.state == FS_FOUND && is_tone(fs.tone, TONE_CTCSS, 1862));
++
++	// The other radio let go for good: no tone, not "Tone searching" forever (#1418). A gap that came back first
++	// doesn't count toward it
++	freq_search_start(&fs, t);
++	freq_search_counted(&fs, 446099800u, true, t += 240);
++	freq_search_counted(&fs, 446099810u, true, t += 240);
++	checked(&fs, -3, &t);
++	nothing(&fs, t += FS_TONE_MS);
++	CHECK(fs.state == FS_PROBE);
++	freq_search_probed(&fs, false, false, t += 100);
++	freq_search_probed(&fs, false, true, t += FS_PROBE_GAP_MS);	// back
++	freq_search_probed(&fs, false, false, t += 100);
++	CHECK(freq_search_probed(&fs, false, false, t += FS_PROBE_GAP_MS - 1u) == FS_ACT_NONE && fs.state == FS_PROBE);
++	CHECK(freq_search_probed(&fs, false, false, t += 1) == FS_ACT_NONE);
++	CHECK(fs.state == FS_FOUND && fs.tone.type == TONE_NONE);
++
++	// D332N: the CTCSS readout locks on 46.7 Hz from the DCS signal itself (seen on a radio); the DCS word wins, and
++	// 46.7 Hz, outside CTCSS, is never a tone
++	freq_search_start(&fs, t);
++	freq_search_counted(&fs, 446099800u, true, t += 240);
++	freq_search_counted(&fs, 446099810u, true, t += 240);
++	checked(&fs, -3, &t);
++	uint32_t w = subaudio_dcs_word(0332);
++	for (unsigned i = 0; i < 6; i++) {
++		uint32_t rot = i == 0 ? w : ((w << (i * 4u)) | (w >> (23u - i * 4u))) & 0x7FFFFFu;
++		dcs(&fs, 467, i == 0 ? rot : rot | 0x800000u, t += 100);	// bit 23 as the readout gives it
++	}
++	CHECK(nothing(&fs, t += FS_TONE_MS));
++	CHECK(fs.state == FS_FOUND && is_tone(fs.tone, TONE_DCS, 0332));
++	// Only the false CTCSS lock: no tone
++	freq_search_start(&fs, t);
++	freq_search_counted(&fs, 446099800u, true, t += 240);
++	freq_search_counted(&fs, 446099810u, true, t += 240);
++	checked(&fs, -3, &t);
++	for (unsigned i = 0; i < 6; i++)
++		ctcss(&fs, 467, t += 100);
++	CHECK(!nothing(&fs, t += FS_TONE_MS));
++	CHECK(fs.state == FS_PROBE);	// no tone read: on to the high tones, not 46.7
++	// CTCSS 100.0 while the DCS readout shows the pattern it gives on a CTCSS carrier (0xAAAAAA: no word): CTCSS
++	freq_search_start(&fs, t);
++	freq_search_counted(&fs, 446099800u, true, t += 240);
++	freq_search_counted(&fs, 446099810u, true, t += 240);
++	checked(&fs, -3, &t);
++	for (unsigned i = 0; i < 6; i++)
++		dcs(&fs, 1000, 0xAAAAAAu, t += 100);
++	CHECK(nothing(&fs, t += FS_TONE_MS));
++	CHECK(is_tone(fs.tone, TONE_CTCSS, 1000));
++
++	freq_search_stop(&fs);
++	CHECK(fs.state == FS_OFF);
++}
++
++// Whether two tones send the same bits on air (a DCS code and its twins)
++static bool same_bits(subtone_t a, uint16_t code)
++{
++	uint32_t w = subaudio_dcs_word(code), x = subaudio_dcs_word(a.value);
++	if (a.type == TONE_DCS_INV)
++		x = ~x & 0x7FFFFFu;
++	for (unsigned r = 0; r < 23; r++) {
++		if ((r == 0 ? x : ((x << r) | (x >> (23u - r))) & 0x7FFFFFu) == w)
++			return true;
++	}
++	return false;
++}
++
++// The readings from the radio: every standard DCS code decodes to itself or a twin; every CTCSS tone the readout locked
++// on comes out as sent (150.0, not standard, within 0.6 Hz: the readout wanders that much there)
++static void test_radio_readings(void)
++{
++	for (unsigned i = 0; i < sizeof dcs_reads / sizeof dcs_reads[0]; i++) {
++		subtone_t t;
++		uint32_t bits = ((uint32_t)dcs_reads[i][1] << 12) | dcs_reads[i][2];
++		CHECK(freq_search_dcs(bits, &t) && same_bits(t, dcs_reads[i][0]));	// the code, or a twin: the same bits
++	}
++	for (unsigned i = 0; i < sizeof ctcss_reads / sizeof ctcss_reads[0]; i++) {
++		freq_search_t fs;
++		uint32_t t = 1000;
++		freq_search_start(&fs, t);
++		freq_search_counted(&fs, 446099800u, true, t += 240);
++		freq_search_counted(&fs, 446099810u, true, t += 240);
++		checked(&fs, -3, &t);
++		for (unsigned k = 0; k < ctcss_reads[i].n; k++) {
++			// the driver's conversion: Hz x 10 = word / 2.064888
++			uint16_t hz = (uint16_t)(((uint64_t)ctcss_reads[i].w[k] * 125000u + 129055u) / 258111u);
++			ctcss(&fs, hz, t += 100);
++		}
++		nothing(&fs, t += FS_TONE_MS);
++		uint16_t want = ctcss_reads[i].tone;
++		bool ok = fs.tone.type == TONE_CTCSS &&
++			(fs.tone.value == want || (want == 1500 && fs.tone.value >= 1494 && fs.tone.value <= 1506));
++		if (!ok)
++			printf("ctcss %u read as %u\n", want, fs.tone.value);
++		CHECK(ok);
++	}
++}
++
++// A VHF radio counted through the UHF input (on the radio: a UV-5R class radio on 151.82 MHz counted as 455.46, its
++// 3rd harmonic): a third of the count is far stronger, and the result moves there; a weaker fraction is ignored
++static void test_harmonic(void)
++{
++	freq_search_t fs;
++	uint32_t t = 1000;
++	freq_search_start(&fs, t);
++	freq_search_counted(&fs, 455459900u, true, t += 240);
++	CHECK(freq_search_counted(&fs, 455460000u, true, t += 240) == FS_ACT_TUNE);
++	CHECK(freq_search_checked(&fs, -45, t += FS_SETTLE_MS) == FS_ACT_TUNE && fs.hz == 227730000u);	// half
++	CHECK(freq_search_checked(&fs, -60, t += FS_SETTLE_MS) == FS_ACT_TUNE && fs.hz == 151820000u);	// a third
++	CHECK(freq_search_checked(&fs, 19, t += FS_SETTLE_MS) == FS_ACT_TUNE && fs.hz == 151820000u);	// back on it
++	CHECK(freq_search_checked(&fs, 19, t += FS_SETTLE_MS) == FS_ACT_NONE);
++	CHECK(fs.state == FS_TONE && fs.hz == 151820000u && fs.rssi == 19);
++
++	// The count is the carrier: its fractions weaker, or not much stronger, or out of band
++	freq_search_start(&fs, t);
++	freq_search_counted(&fs, 446100000u, true, t += 240);
++	freq_search_counted(&fs, 446100000u, true, t += 240);
++	CHECK(freq_search_checked(&fs, -20, t += FS_SETTLE_MS) == FS_ACT_TUNE && fs.hz == 223050000u);
++	CHECK(freq_search_checked(&fs, -12, t += FS_SETTLE_MS) == FS_ACT_TUNE);	// 8 dB: not enough
++	CHECK(freq_search_checked(&fs, INT16_MIN, t += FS_SETTLE_MS) == FS_ACT_TUNE && fs.hz == 446100000u);
++	CHECK(freq_search_checked(&fs, -20, t += FS_SETTLE_MS) == FS_ACT_NONE && fs.hz == 446100000u);
++}
++
++// Counts that never agree (a radio in another band, counted through this band's input): after FS_BAND_COUNTS, BAND,
++// and the pairing starts again. An agreeing pair resets the misses
++static void test_band(void)
++{
++	freq_search_t fs;
++	uint32_t t = 1000;
++	freq_search_start(&fs, t);
++	for (unsigned i = 1; i < FS_BAND_COUNTS; i++)
++		CHECK(freq_search_counted(&fs, 400000000u + i * 7700000u, true, t += 240) == FS_ACT_COUNT);
++	CHECK(freq_search_counted(&fs, 500000000u, true, t += 240) == FS_ACT_BAND && fs.state == FS_COUNT);
++	CHECK(freq_search_counted(&fs, 146520000u, true, t += 240) == FS_ACT_COUNT);	// the first count in the new band
++	CHECK(freq_search_counted(&fs, 146520010u, true, t += 240) == FS_ACT_TUNE && fs.hz == 146520000u);
++	CHECK(fs.misses == 0);
++}
++
++int main(void)
++{
++	test_words();
++	test_dcs_readings();
++	test_ctcss();
++	test_flow();
++	test_harmonic();
++	test_band();
++	test_radio_readings();
++	printf("freqSearchTest: %s\n", failures ? "FAILED" : "ok");
++	return failures != 0;
++}

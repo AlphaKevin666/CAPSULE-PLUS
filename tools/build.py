@@ -78,7 +78,7 @@ def prepare(tree, version, board):
 
 
 # The images a release carries: the main one (English) and the Spanish one (src/config/variants/es.mk)
-VARIANTS = ('', 'es')
+VARIANTS = ('',)  # Experimental DM32 build: English only, application flash size limit.
 
 
 BUILD_OPTION = {'md380': 'BAND=uhf', 'mduv380': 'POWER=5w'}
@@ -142,6 +142,8 @@ def main():
     args = ap.parse_args()
     if not re.fullmatch(r'dev|[0-9]+\.[0-9]+(\.[0-9]+)?(-[a-z0-9]+)?', args.version):
         ap.error('--version: a release number like 0.1 or 0.1.2')
+    if args.board == 'dm32' and args.version == 'dev':
+        args.version = '1.3.4-freqtest'
     tree = args.tree.resolve()
     prepare(tree, args.version, args.board)
     if args.prepare_only:
