@@ -78609,7 +78609,7 @@ index 5649533..c1deea5 100644
  	case UI_SET_BCAST_STEP:
  		rs.bcast_step = value == 100 ? RADIO_BCAST_STEP_100 : RADIO_BCAST_STEP_200_ODD;
 diff --git a/core/ui/ui_svc_storage.c b/core/ui/ui_svc_storage.c
-index a6c94fe..cdbdf43 100644
+index a6c94fe..88214b1 100644
 --- a/core/ui/ui_svc_storage.c
 +++ b/core/ui/ui_svc_storage.c
 @@ -1,5 +1,6 @@
@@ -78851,10 +78851,12 @@ index a6c94fe..cdbdf43 100644
  #endif
  		return true;	// ui_svc_apply hands it to the radio core, which saves it
  	case UI_SET_LARGE_TEXT:
-@@ -468,6 +610,71 @@ bool ui_svc_setting_set(uint8_t id, int32_t value)
+@@ -468,6 +610,73 @@ bool ui_svc_setting_set(uint8_t id, int32_t value)
  	case UI_SET_VISUAL_STYLE:
  		st = settings_begin();
  		st->visual_style = (uint8_t)clamp16(value, 0, UI_STYLE_COUNT - 1);
++		settings_end(hal_millis());	// v1.3's merge lost this and the return: the case ran on into Home zone's,
++		return true;			// taking the settings lock a second time and freeing it once (radio freeze)
 +#if CONFIG_UI_KAWAII
 +	case UI_SET_CLASSIC_STYLE:
 +		st = settings_begin();
@@ -78923,7 +78925,7 @@ index a6c94fe..cdbdf43 100644
  		settings_end(hal_millis());
  		return true;
  	case UI_SET_THEME:
-@@ -478,7 +685,7 @@ bool ui_svc_setting_set(uint8_t id, int32_t value)
+@@ -478,7 +687,7 @@ bool ui_svc_setting_set(uint8_t id, int32_t value)
  	case UI_SET_AUTO_OFF_MIN:
  		st = settings_begin();
  		if (id == UI_SET_THEME) {
@@ -78932,7 +78934,7 @@ index a6c94fe..cdbdf43 100644
  		} else if (id == UI_SET_ACCENT) {
  			st->accent = (uint8_t)((st->accent & ~SETTINGS_ACCENT_COLOR) |
  					       clamp16(value, 0, SETTINGS_ACCENT_COLOR));
-@@ -512,6 +719,22 @@ bool ui_svc_setting_set(uint8_t id, int32_t value)
+@@ -512,6 +721,22 @@ bool ui_svc_setting_set(uint8_t id, int32_t value)
  			settings_set_crash_contact(st, clamp16(value, 0, CODEPLUG_CONTACTS_MAX));
  		settings_end(hal_millis());
  		return true;
@@ -78955,7 +78957,7 @@ index a6c94fe..cdbdf43 100644
  #endif
  	case UI_SET_REF_TRIM:
  		st = settings_begin();
-@@ -537,7 +760,7 @@ bool ui_svc_setting_set(uint8_t id, int32_t value)
+@@ -537,7 +762,7 @@ bool ui_svc_setting_set(uint8_t id, int32_t value)
  		} else if (id == UI_SET_GPS) {
  			st->gps = value != 0;
  		} else if (id == UI_SET_POS_FORMAT) {
@@ -78964,7 +78966,7 @@ index a6c94fe..cdbdf43 100644
  		} else {
  			st->pos_send_s = clamp16(value, 0, 0xFFFF);
  		}
-@@ -557,6 +780,39 @@ bool ui_svc_setting_set(uint8_t id, int32_t value)
+@@ -557,6 +782,39 @@ bool ui_svc_setting_set(uint8_t id, int32_t value)
  							st->sound_flags & ~SETTINGS_KNOB_LOCK);
  		settings_end(hal_millis());
  		return true;
@@ -79004,7 +79006,7 @@ index a6c94fe..cdbdf43 100644
  	case UI_SET_VOLUME:
  		st = settings_begin();
  		st->volume = radio_volume_stored((uint8_t)clamp16(value, 0, RADIO_VOLUME_MAX));
-@@ -577,7 +833,8 @@ bool ui_svc_setting_set(uint8_t id, int32_t value)
+@@ -577,7 +835,8 @@ bool ui_svc_setting_set(uint8_t id, int32_t value)
  #if CONFIG_RX_EXT
  	case UI_SET_RX_EXT:
  		st = settings_begin();
@@ -79014,7 +79016,7 @@ index a6c94fe..cdbdf43 100644
  		settings_end(hal_millis());
  		board_rx_ext_set(value != 0);
  		radio_req_reload();	// a VFO past the table goes back in band when this goes off
-@@ -700,6 +957,7 @@ bool ui_svc_setting_set(uint8_t id, int32_t value)
+@@ -700,6 +959,7 @@ bool ui_svc_setting_set(uint8_t id, int32_t value)
  	case UI_SET_POS_SOURCE:
  	case UI_SET_POS_FIXED_LAT:
  	case UI_SET_POS_FIXED_LON:
@@ -79022,7 +79024,7 @@ index a6c94fe..cdbdf43 100644
  	case UI_SET_POS_DMR_CALLS: {
  		position_cfg_t pc;
  		position_get_cfg(&pc);
-@@ -715,6 +973,8 @@ bool ui_svc_setting_set(uint8_t id, int32_t value)
+@@ -715,6 +975,8 @@ bool ui_svc_setting_set(uint8_t id, int32_t value)
  			if (value < -1800000000 || value > 1800000000)
  				return false;
  			pc.fix_lon = value;
@@ -79031,7 +79033,7 @@ index a6c94fe..cdbdf43 100644
  		} else {
  			pc.dmr_gps = value != 0;
  		}
-@@ -741,9 +1001,10 @@ static void save_failed(tr_id_t why)
+@@ -741,9 +1003,10 @@ static void save_failed(tr_id_t why)
  
  // What the job writes: a copy of the radio's view taken when the UI asked (the job runs up to 100 ms later), and the
  // talk target for a permanent one. Only the UI task fills it, and only while no job is pending
@@ -79044,7 +79046,7 @@ index a6c94fe..cdbdf43 100644
  	uint8_t power;
  	uint8_t squelch;
  	uint8_t held;		// a write held for the foreign codeplug question: cp_jobs[held - 1], 0 none (in padding)
-@@ -759,10 +1020,29 @@ static struct {
+@@ -759,10 +1022,29 @@ static struct {
  	};
  	uint32_t id;		// the talk target's, or the radio's own DMR ID
  	bool private_call;
@@ -79075,7 +79077,7 @@ index a6c94fe..cdbdf43 100644
  } job;
  
  // Another firmware's codeplug (codeplug_foreign, docs/spec/codeplug-native.md 2): the radio erases nothing of it on
-@@ -805,6 +1085,17 @@ static bool job_busy(void)
+@@ -805,6 +1087,17 @@ static bool job_busy(void)
  {
  	return storage_job_busy() || job.held != 0;
  }
@@ -79093,7 +79095,7 @@ index a6c94fe..cdbdf43 100644
  
  // A codeplug write as a storage job, or held for the question
  static bool cp_post(void (*fn)(void *ctx))
-@@ -881,6 +1172,119 @@ bool ui_svc_codeplug_answer(uint8_t answer)
+@@ -881,6 +1174,119 @@ bool ui_svc_codeplug_answer(uint8_t answer)
  	return storage_job_post(cp_answer_job, (void *)(uintptr_t)answer);	// the answer in ctx: no RAM of its own
  }
  
@@ -79213,7 +79215,7 @@ index a6c94fe..cdbdf43 100644
  #if CONFIG_DMR
  // The radio's own DMR ID, written into the codeplug (Settings > My radio): the radio core takes it when
  // codeplug_serial() changes, and a CPS read shows it
-@@ -972,60 +1376,139 @@ static channel_t job_ch;	// the job's working copy of the stored channel
+@@ -972,60 +1378,139 @@ static channel_t job_ch;	// the job's working copy of the stored channel
  // A plain channel in P25 (the VFO, a mode changed for now) made a stored P25 channel from the radio's P25 settings
  // (p25-codeplug.md 2.3): its NACs, the squelch, the talk target's stored contact (none: talk group 1), talkaround
  // on or automatic; the NACs and squelch from conv instead when given (the channel editor's). Uses job_ch
@@ -79365,7 +79367,7 @@ index a6c94fe..cdbdf43 100644
  		return true;
  	}
  #endif
-@@ -1034,6 +1517,119 @@ static bool air_save_now(uint16_t number, const channel_t *ch, bool *ok)
+@@ -1034,6 +1519,119 @@ static bool air_save_now(uint16_t number, const channel_t *ch, bool *ok)
  	return false;
  }
  
@@ -79485,7 +79487,7 @@ index a6c94fe..cdbdf43 100644
  // Power, bandwidth, tones, mode, color code and timeslot go into the channel; the squelch is radio-wide (the default
  // squelch preference). The radio core re-reads the channel (codeplug_serial), and the clear makes the remaining
  // flags follow the new values
-@@ -1058,11 +1654,17 @@ static void save_channel_job(void *ctx)
+@@ -1058,11 +1656,17 @@ static void save_channel_job(void *ctx)
  		job_ch.color_code = job.now.color_code;
  	if (job.temp & RADIO_TEMP_TS)
  		job_ch.timeslot = job.now.timeslot;
@@ -79506,7 +79508,7 @@ index a6c94fe..cdbdf43 100644
  		return;
  	}
  	if (job.temp & RADIO_TEMP_SQUELCH) {
-@@ -1085,6 +1687,23 @@ static bool take_channel(void)
+@@ -1085,6 +1689,23 @@ static bool take_channel(void)
  	}
  	job.channel = ui_svc_view.channel_number;
  	job.temp = ui_svc_view.temp;
@@ -79530,7 +79532,7 @@ index a6c94fe..cdbdf43 100644
  	job.power = ui_svc_view.power;
  	job.squelch = ui_svc_view.squelch;
  	job.now = ui_svc_view.ch;
-@@ -1096,37 +1715,76 @@ bool ui_svc_save_channel(void)
+@@ -1096,37 +1717,76 @@ bool ui_svc_save_channel(void)
  	return take_channel() && cp_post(save_channel_job);
  }
  
@@ -79615,7 +79617,7 @@ index a6c94fe..cdbdf43 100644
  // The channel editor's whole channel (ui.md 2.1). Writing the channel in use drops its temporary changes: the radio
  // core re-reads it (codeplug_serial), and the edited values are what the user wants now. Whether it is the channel in
  // use is decided here on the UI task: the job runs on the housekeeping task, which must not touch ui_svc_view. A copy
-@@ -1138,10 +1796,16 @@ static void write_channel_job(void *ctx)
+@@ -1138,10 +1798,16 @@ static void write_channel_job(void *ctx)
  	bool ok = false;
  	uint16_t from = (uint16_t)job.id;
  	bool done = false;
@@ -79635,7 +79637,7 @@ index a6c94fe..cdbdf43 100644
  		ok = codeplug_set_channel(job.channel, &job.now) &&
  		     (job.now.kind == CODEPLUG_KIND_NONE || from == 0 || from == job.channel ||
  		      codeplug_tag_copy(from, job.channel, &job.now));
-@@ -1155,7 +1819,7 @@ static void write_channel_job(void *ctx)
+@@ -1155,7 +1821,7 @@ static void write_channel_job(void *ctx)
  }
  
  // conv: the block of a P25 or NXDN channel (the channel editor's), NULL: none given
@@ -79644,7 +79646,7 @@ index a6c94fe..cdbdf43 100644
  {
  	if (number == 0 || number > CODEPLUG_CHANNELS_MAX || job_busy()) {
  		return false;
-@@ -1165,8 +1829,9 @@ static bool write_channel_post(uint16_t number, const channel_t *ch, uint16_t fr
+@@ -1165,8 +1831,9 @@ static bool write_channel_post(uint16_t number, const channel_t *ch, uint16_t fr
  	job.temp = !ui_svc_view.vfo && ui_svc_view.channel_number == number && ui_svc_view.temporary;	// here: drop the temporary changes after it
  	job.now = *ch;
  	job.id = from;
@@ -79655,7 +79657,7 @@ index a6c94fe..cdbdf43 100644
  	if (conv != NULL)
  		job.air = *(const ui_air_conv_t *)conv;
  #else
-@@ -1177,13 +1842,18 @@ static bool write_channel_post(uint16_t number, const channel_t *ch, uint16_t fr
+@@ -1177,13 +1844,18 @@ static bool write_channel_post(uint16_t number, const channel_t *ch, uint16_t fr
  
  bool ui_svc_write_channel(uint16_t number, const channel_t *ch, uint16_t from)
  {
@@ -79677,7 +79679,7 @@ index a6c94fe..cdbdf43 100644
  }
  #endif
  
-@@ -1339,7 +2009,7 @@ static void factory_reset_job(void *ctx)
+@@ -1339,7 +2011,7 @@ static void factory_reset_job(void *ctx)
  	(void)ctx;
  	settings_t *st = settings_begin();
  	settings_defaults(st);	// cp_flags too: "Use anyway" doesn't outlive a reset
@@ -79686,7 +79688,7 @@ index a6c94fe..cdbdf43 100644
  	settings_end(hal_millis());
  	codeplug_accept(false);
  	bool saved = settings_flush();
-@@ -1525,3 +2195,288 @@ static bool key_set(uint8_t id, int32_t value)
+@@ -1525,3 +2197,288 @@ static bool key_set(uint8_t id, int32_t value)
  	return true;
  }
  #endif
