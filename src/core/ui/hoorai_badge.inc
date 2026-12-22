@@ -48,10 +48,10 @@ static const uint8_t hoorai_glyph[7][7] = {
 
 static bool hoorai_footer_visible(const ui_state_t *s, const char *left, const char *mid, const char *right)
 {
-	return gfx_width() >= 238 && gfx_height() >= 300 && ui_frame()->scr == SCR_HOME &&
+	return gfx_width() >= 220 && gfx_height() >= 300 && ui_frame()->scr == SCR_HOME &&
 	       !s->restricted && s->toast == NULL && left != NULL && !strcmp(left, "MENU") &&
 	       (mid == NULL || !mid[0]) && right != NULL &&
-	       (!right[0] || !strcmp(right, "A/B") || !strcmp(right, "WIRES-X"));
+	       (!right[0] || !strcmp(right, "A/B") || (gfx_width() >= 238 && !strcmp(right, "WIRES-X")));
 }
 
 // Render the exact wordmark "HOORAI" at 2x2 and the designation "224" at 2x1.
