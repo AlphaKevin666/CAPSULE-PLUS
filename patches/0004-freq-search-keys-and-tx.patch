@@ -1,0 +1,328 @@
+diff --git a/core/input/keyassign.c b/core/input/keyassign.c
+index 4b76d18..ae758d0 100644
+--- a/core/input/keyassign.c
++++ b/core/input/keyassign.c
+@@ -20,6 +20,9 @@ static const uint8_t fn_action[KEYFN_COUNT] = {
+ 	[KEYFN_COPY_VFO] = ACT_COPY_VFO, [KEYFN_DUAL_WATCH] = ACT_DUAL_WATCH, [KEYFN_AB] = ACT_AB,
+ 	[KEYFN_VFO_TOGGLE] = ACT_VFO_TOGGLE,
+ 	[KEYFN_TALK_LABEL] = ACT_TALK_LABEL,
++#if CONFIG_FREQ_SEARCH
++	[KEYFN_FREQ_SEARCH] = ACT_FREQ_SEARCH,
++#endif
+ 	[KEYFN_SCAN_SKIP] = ACT_SCAN_SKIP, [KEYFN_MONITOR_TOGGLE] = ACT_MONITOR_TOGGLE,
+ #if CONFIG_DMR_REPLAY
+ 	[KEYFN_DMR_REPLAY] = ACT_DMR_REPLAY,
+@@ -50,6 +53,11 @@ bool keyassign_allowed(uint8_t fn, bool hold)
+ 	if (fn == KEYFN_DGID_UP || fn == KEYFN_DGID_DOWN)
+ 		return false;
+ #endif
++
++#if !CONFIG_FREQ_SEARCH
++	if (fn == KEYFN_FREQ_SEARCH)
++		return false;
++#endif
+ 	return hold ? fn != KEYFN_MONITOR && fn != KEYFN_TONE_BURST : fn != KEYFN_EMERGENCY;
+ }
+ 
+diff --git a/core/input/keyassign.h b/core/input/keyassign.h
+index 69b883e..c83a9d8 100644
+--- a/core/input/keyassign.h
++++ b/core/input/keyassign.h
+@@ -47,6 +47,7 @@ typedef enum {
+ 	KEYFN_MONITOR_TOGGLE,	// latch FM monitor or toggle digital monitor
+ 	KEYFN_DGID_UP,		// YSF: the next DG-ID, 0 to 99 round (CONFIG_YSF)
+ 	KEYFN_DGID_DOWN,	// YSF: the previous DG-ID (CONFIG_YSF)
++	KEYFN_FREQ_SEARCH,	// Frequency search (append to keep stored assignments stable)
+ 	KEYFN_COUNT
+ } keyfn_t;
+ 
+diff --git a/core/radio/radio.h b/core/radio/radio.h
+index 46f1152..66ea6bc 100644
+--- a/core/radio/radio.h
++++ b/core/radio/radio.h
+@@ -843,7 +843,7 @@ void radio_req_scan_dual(uint16_t pos);		// the current channel (selected) and z
+ // The frequency search: START (scan stops; the radio goes to the VFO, which follows what the search tunes), STOP (back
+ // to the channel or VFO frequency it started from), KEEP (stay in the VFO on the frequency found, with its tone for
+ // receive and transmit). A radio without board.freq_search does nothing
+-typedef enum { RFS_STOP, RFS_START, RFS_KEEP } radio_fsearch_cmd_t;
++typedef enum { RFS_STOP, RFS_START, RFS_KEEP, RFS_KEEP_TX } radio_fsearch_cmd_t;
+ void radio_req_freq_search(uint8_t cmd);
+ #endif
+ // Dual watch (CONFIG_DUAL_WATCH; docs/spec/radio-features.md 2.1): the receiver alternates between two channels, each
+diff --git a/core/radio/radio_sm.c b/core/radio/radio_sm.c
+index 4d8282b..97ac877 100644
+--- a/core/radio/radio_sm.c
++++ b/core/radio/radio_sm.c
+@@ -12606,15 +12606,15 @@ static void fsearch_end(radio_sm_t *sm)
+ 	freq_search_stop(&sm->fsearch);
+ }
+ 
+-// The VFO, FM with no tone, on hz (0: where it is)
+-static void fsearch_vfo(radio_sm_t *sm, uint32_t hz, const subtone_t *tone, uint32_t now_ms)
++// The VFO on hz (0: where it is), receive-only unless the user explicitly keeps a TX-capable result.
++static void fsearch_vfo(radio_sm_t *sm, uint32_t hz, const subtone_t *tone, bool tx_allowed, uint32_t now_ms)
+ {
+ 	if (hz != 0) {
+ 		vfo_set_hz(sm, hz);
+ 	}
+ 	sm->vfo_ch.mode = RADIO_MODE_FM;
+ 	sm->vfo_ch.rx_tone = sm->vfo_ch.tx_tone = *tone;
+-	sm->vfo_ch.rx_only = true; // Search results are receive-only by default.
++	sm->vfo_ch.rx_only = !tx_allowed; // All live search tuning and default results are receive-only.
+ 	sm->vfo_ch.tx_hz = sm->vfo_ch.rx_hz;
+ 	sm->view.ch = sm->vfo_ch;
+ 	tune(sm, now_ms);
+@@ -12647,7 +12647,7 @@ static void fsearch_request(radio_sm_t *sm, const radio_req_t *req, bool busy, u
+ 			if (!sm->view.vfo) {
+ 				enter_vfo(sm, now_ms);
+ 			}
+-			fsearch_vfo(sm, 0, &none, now_ms);
++			fsearch_vfo(sm, 0, &none, false, now_ms);
+ 		} else {
+ 			fsearch_end(sm);	// again from the start, where the VFO is now
+ 		}
+@@ -12658,10 +12658,13 @@ static void fsearch_request(radio_sm_t *sm, const radio_req_t *req, bool busy, u
+ 		if (sm->fsearch.state == FS_OFF) {
+ 			return;
+ 		}
+-		if (req->arg == RFS_KEEP && sm->fsearch.state == FS_FOUND) {
++		if ((req->arg == RFS_KEEP || req->arg == RFS_KEEP_TX) && sm->fsearch.state == FS_FOUND) {
+ 			subtone_t t = sm->fsearch.tone;
++			uint32_t hz = sm->vfo_ch.rx_hz;
++			bool tx_allowed = req->arg == RFS_KEEP_TX && !busy && !sm->ptt && !sm->set.tx_inhibit &&
++				board_in_band(hz, true) && !board_nfm_rx_only(hz) && !radio_listen_band(hz) && tx_limit_allows(hz);
+ 			fsearch_end(sm);
+-			fsearch_vfo(sm, sm->vfo_ch.rx_hz, &t, now_ms);
++			fsearch_vfo(sm, hz, &t, tx_allowed, now_ms);
+ 			break;
+ 		}
+ 		// STOP, or KEEP with nothing found: back where the search started
+@@ -12697,7 +12700,7 @@ static bool fsearch_next_band(radio_sm_t *sm, uint32_t now_ms)
+ 		uint8_t i = (uint8_t)((here == n ? k - 1u : here + k) % n);
+ 		const band_t *b = &board.bands[i];
+ 		if (b->tx && i != here) {
+-			fsearch_vfo(sm, b->lo_hz / 2u + b->hi_hz / 2u, &none, now_ms);
++			fsearch_vfo(sm, b->lo_hz / 2u + b->hi_hz / 2u, &none, false, now_ms);
+ 			return true;
+ 		}
+ 	}
+@@ -12736,7 +12739,7 @@ static void fsearch_service(radio_sm_t *sm, uint32_t now_ms)
+ 		sm->fs_counting = false;
+ 		fs_act_t a = r > 0 ? freq_search_counted(fs, hz, board_in_band(hz, false), now_ms) : FS_ACT_COUNT;
+ 		if (a == FS_ACT_TUNE) {
+-			fsearch_vfo(sm, fs->hz, &none, now_ms);
++			fsearch_vfo(sm, fs->hz, &none, false, now_ms);
+ 			sm->fs_tuned_ms = now_ms;
+ 		} else if (a == FS_ACT_BAND && fsearch_next_band(sm, now_ms)) {
+ 			fsearch_count(sm);	// tuned: count through the new band's input
+@@ -12754,7 +12757,7 @@ static void fsearch_service(radio_sm_t *sm, uint32_t now_ms)
+ 			if (a == FS_ACT_COUNT) {
+ 				fsearch_count(sm);
+ 			} else if (a == FS_ACT_TUNE) {
+-				fsearch_vfo(sm, fs->hz, &none, now_ms);
++				fsearch_vfo(sm, fs->hz, &none, false, now_ms);
+ 				sm->fs_tuned_ms = now_ms;
+ 			}
+ 		}
+diff --git a/core/ui/ui_app.c b/core/ui/ui_app.c
+index 528d855..edd7ee5 100644
+--- a/core/ui/ui_app.c
++++ b/core/ui/ui_app.c
+@@ -3128,7 +3128,7 @@ void ui_app_key(const input_event_t *ev)
+ 		ui_toast(dmon_text(view->dmr.hear_all_latch));
+ #endif
+ 	if (ev->gesture == GESTURE_LONG && ev->value != 0 && !digital_monitor_mode(view->ch.mode) &&
+-	    ev->action != ACT_MONITOR_TOGGLE && ev->action != ACT_SCAN_SKIP)
++	    ev->action != ACT_MONITOR_TOGGLE && ev->action != ACT_SCAN_SKIP && ev->action != ACT_FREQ_SEARCH)
+ 		return;
+ 	if (ev->action == ACT_PTT)
+ 		ptt_held = ev->gesture == GESTURE_DOWN;	// PTT sends only DOWN and UP (raw edges)
+@@ -3213,6 +3213,18 @@ void ui_app_key(const input_event_t *ev)
+ 		case ACT_SCAN:
+ 			ui_scan_toggle();
+ 			return;
++#if CONFIG_FREQ_SEARCH
++		case ACT_FREQ_SEARCH:
++			if (ui_st.restricted || ptt_held || view->state == RS_TX)
++				return;
++			if (stack[sp].scr == SCR_FREQ_SEARCH)
++				ui_pop();
++			else if (sp == 0 && !ui_st.entry && ui_svc_freq_search_available())
++				ui_push(SCR_FREQ_SEARCH, 0);
++			else if (!ui_svc_freq_search_available())
++				ui_toast(TR(WHY_FSEARCH_NOT_HERE, "Frequency search: not on this radio"));
++			return;
++#endif
+ #if CONFIG_BCAST_FM && (CONFIG_VFO_FM || CONFIG_VFO_DMR)
+ 		case ACT_BCAST_TOGGLE:
+ 			bcast_key_press();
+diff --git a/core/ui/ui_menus.c b/core/ui/ui_menus.c
+index b0b3338..fc1cc89 100644
+--- a/core/ui/ui_menus.c
++++ b/core/ui/ui_menus.c
+@@ -8771,17 +8771,23 @@ static bool mixed_rx_start(void)
+ // Opening it starts the search; leaving it stops it and the radio goes back to where it was, unless Use in VFO kept
+ // what it found
+ #if CONFIG_FREQ_SEARCH
+-enum { FS_ROW_FREQ, FS_ROW_TONE, FS_ROW_SIGNAL, FS_ROW_USE, FS_ROW_AGAIN, FS_ROW_COUNT };
++enum { FS_ROW_FREQ, FS_ROW_TONE, FS_ROW_SIGNAL, FS_ROW_USE, FS_ROW_USE_TX, FS_ROW_AGAIN, FS_ROW_COUNT };
+ 
+ static bool fs_kept;	// Use in VFO: leaving doesn't stop the search (it ended keeping the result)
+ 
+ static uint16_t fs_count(void) { return FS_ROW_COUNT; }
+ 
++static bool fs_tx_possible(const radio_view_t *v)
++{
++	return v->fs_state == FS_FOUND && board_in_band(v->ch.rx_hz, true) &&
++	       !board_nfm_rx_only(v->ch.rx_hz) && !radio_listen_band(v->ch.rx_hz);
++}
++
+ static void fs_item(uint16_t i, ui_item_t *it)
+ {
+ 	static const tr_id_t names[] = { TRN(FSEARCH_LABEL_FREQUENCY, "Frequency"), TRN(FSEARCH_LABEL_TONE, "Tone"),
+-		TRN(FSEARCH_LABEL_SIGNAL, "Signal"), TRN(FSEARCH_ROW_USE_IN_VFO, "Use in VFO"),
+-		TRN(FSEARCH_ROW_SEARCH_AGAIN, "Search again") };
++		TRN(FSEARCH_LABEL_SIGNAL, "Signal"), TRN(FSEARCH_ROW_KEEP_RX, "Use VFO (RX)"),
++		TRN(FSEARCH_ROW_KEEP_TX, "Use VFO (TX)"), TRN(FSEARCH_ROW_SEARCH_AGAIN, "Search again") };
+ 	const radio_view_t *v = ui_view();
+ 	bool found = v->fs_state == FS_FOUND;
+ 	str_copy(it->label, sizeof it->label, tr(names[i]));
+@@ -8815,6 +8821,10 @@ static void fs_item(uint16_t i, ui_item_t *it)
+ 		if (!found)
+ 			it->flags |= UI_ITEM_DIM;
+ 		break;
++	case FS_ROW_USE_TX:
++		if (!fs_tx_possible(v))
++			it->flags |= UI_ITEM_DIM;
++		break;
+ 	default:
+ 		break;
+ 	}
+@@ -8822,9 +8832,18 @@ static void fs_item(uint16_t i, ui_item_t *it)
+ 
+ static void fs_select(uint16_t i, bool hold)
+ {
+-	(void)hold;
+-	if (i == FS_ROW_USE && ui_view()->fs_state == FS_FOUND) {
+-		ui_svc_freq_search(RFS_KEEP);
++	if ((i == FS_ROW_USE || i == FS_ROW_USE_TX) && ui_view()->fs_state == FS_FOUND) {
++		if (i == FS_ROW_USE_TX) {
++			if (!fs_tx_possible(ui_view())) {
++				ui_toast(TR(DENY_WHY_RX_ONLY, "This channel is RX only"));
++				return;
++			}
++			if (!hold) {
++				ui_toast(TR(FSEARCH_HOLD_TX, "Hold OK for TX"));
++				return;
++			}
++		}
++		ui_svc_freq_search(i == FS_ROW_USE_TX ? RFS_KEEP_TX : RFS_KEEP);
+ 		fs_kept = true;
+ 		ui_go_home();
+ 		ui_toast(TR(FSEARCH_TOAST_VFO_SET, "VFO set"));
+@@ -10367,6 +10386,9 @@ static const int16_t v_keyfn_press[] = { KEYFN_DEFAULT, KEYFN_NONE, KEYFN_MONITO
+ #if CONFIG_YSF
+ 					 KEYFN_DGID_UP, KEYFN_DGID_DOWN,
+ #endif
++#if CONFIG_FREQ_SEARCH
++					 KEYFN_FREQ_SEARCH,
++#endif
+ };
+ static const tr_id_t n_keyfn_press[] = { TRN(VALUE_DEFAULT, "Default"), TRN(KEYFN_VALUE_NOTHING, "Nothing"),
+ 	TRN(KEYFN_VALUE_MONITOR, "Monitor"), TRN(KEYFN_VALUE_TALK_TARGET, "Talk target"),
+@@ -10396,6 +10418,9 @@ static const tr_id_t n_keyfn_press[] = { TRN(VALUE_DEFAULT, "Default"), TRN(KEYF
+ #if CONFIG_YSF
+ 					     TRN(KEYFN_VALUE_DGID_UP, "DG-ID up"), TRN(KEYFN_VALUE_DGID_DOWN, "DG-ID down"),
+ #endif
++#if CONFIG_FREQ_SEARCH
++					     TRN(TITLE_FREQ_SEARCH, "Frequency search"),
++#endif
+ };
+ static const int16_t v_keyfn_hold[] = { KEYFN_DEFAULT, KEYFN_NONE, KEYFN_TALK_TARGET, KEYFN_POWER, KEYFN_ZONE_UP,
+ 					KEYFN_ZONE_DOWN, KEYFN_SCAN,
+@@ -10419,6 +10444,9 @@ static const int16_t v_keyfn_hold[] = { KEYFN_DEFAULT, KEYFN_NONE, KEYFN_TALK_TA
+ #if CONFIG_YSF
+ 					KEYFN_DGID_UP, KEYFN_DGID_DOWN,
+ #endif
++#if CONFIG_FREQ_SEARCH
++					KEYFN_FREQ_SEARCH,
++#endif
+ };
+ static const tr_id_t n_keyfn_hold[] = { TRN(VALUE_DEFAULT, "Default"), TRN(KEYFN_VALUE_NOTHING, "Nothing"),
+ 	TRN(KEYFN_VALUE_TALK_TARGET, "Talk target"), TRN(KEYFN_VALUE_POWER_LEVEL, "Power level"),
+@@ -10447,6 +10475,9 @@ static const tr_id_t n_keyfn_hold[] = { TRN(VALUE_DEFAULT, "Default"), TRN(KEYFN
+ #if CONFIG_YSF
+ 					     TRN(KEYFN_VALUE_DGID_UP, "DG-ID up"), TRN(KEYFN_VALUE_DGID_DOWN, "DG-ID down"),
+ #endif
++#if CONFIG_FREQ_SEARCH
++					     TRN(TITLE_FREQ_SEARCH, "Frequency search"),
++#endif
+ };
+ #endif
+ static const int16_t v_updown[] = { 0, 1, 2 };
+diff --git a/hal/hal_input.h b/hal/hal_input.h
+index cc4a07d..8ba8db1 100644
+--- a/hal/hal_input.h
++++ b/hal/hal_input.h
+@@ -36,6 +36,7 @@ typedef enum {
+ 	ACT_DGID_UP,		// YSF: the next DG-ID (a side key function, CONFIG_YSF)
+ 	ACT_DGID_DOWN,		// YSF: the previous DG-ID
+ 	ACT_BCAST_TOGGLE,	// Capsule: broadcast FM in the VFO, and back to what was on before (the DM-32UV's held SK1)
++	ACT_FREQ_SEARCH,	// open Frequency search from an assigned key
+ 	ACT_COUNT
+ } input_action_t;
+ 
+diff --git a/tests/host/keyassignTest.c b/tests/host/keyassignTest.c
+index 1f41ecb..65f9fc5 100644
+--- a/tests/host/keyassignTest.c
++++ b/tests/host/keyassignTest.c
+@@ -5,6 +5,7 @@
+ // what each slot may hold, and the key map built from them, run through the gesture engine
+ #include <stdio.h>
+ #include <string.h>
++#include "config.h"
+ #include "input/keyassign.h"
+ #include "input/input_engine.h"
+ #include "input/input_forward.h"
+@@ -161,7 +162,7 @@ static void test_toggles(void)
+ 	// Stored in the codeplug's slots: append only, so every value that shipped keeps its number
+ 	CHECK(KEYFN_DEFAULT == 0 && KEYFN_NONE == 1 && KEYFN_MONITOR == 2 && KEYFN_TALK_TARGET == 3 &&
+ 	      KEYFN_POWER == 4 && KEYFN_ZONE_UP == 5 && KEYFN_ZONE_DOWN == 6 && KEYFN_SCAN == 7 && KEYFN_EMERGENCY == 8);
+-	CHECK(KEYFN_HEAR_ALL == 9 && KEYFN_MONITOR_LATCH == 10 && KEYFN_DMR_REPLAY == 20 && KEYFN_COUNT == 25);
++	CHECK(KEYFN_HEAR_ALL == 9 && KEYFN_MONITOR_LATCH == 10 && KEYFN_DMR_REPLAY == 20 && KEYFN_FREQ_SEARCH == 25 && KEYFN_COUNT == 26);
+ 	CHECK(KEYFN_SCAN_SKIP == 21 && KEYFN_MONITOR_TOGGLE == 22 && KEYFN_DGID_UP == 23 && KEYFN_DGID_DOWN == 24);
+ 	for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++) {
+ 		uint16_t s[KEYASSIGN_SLOTS] = { 0 };
+@@ -421,8 +422,32 @@ static void test_home_keys(void)
+ #undef HE
+ }
+ 
++static void test_frequency_search_key(void)
++{
++	uint16_t s[KEYASSIGN_SLOTS] = { KEYASSIGN_MARKER };
++	keyassign_set(s, 1, false, KEYFN_SCAN);
++	uint16_t previous = s[2];
++#if CONFIG_FREQ_SEARCH
++	CHECK(keyassign_allowed(KEYFN_FREQ_SEARCH, false));
++	CHECK(keyassign_allowed(KEYFN_FREQ_SEARCH, true));
++	CHECK(keyassign_home_allowed(KEYFN_FREQ_SEARCH, true));
++	CHECK(keyassign_action(KEYFN_FREQ_SEARCH) == ACT_FREQ_SEARCH);
++	keyassign_set(s, 1, true, KEYFN_FREQ_SEARCH);
++	CHECK((s[2] & 0xFFu) == previous);
++	CHECK(keyassign_get(s, 1, true) == KEYFN_FREQ_SEARCH);
++	keyassign_build(base, N, side, 3, s, map);
++	CHECK(entry(K_SK2)->long_action == ACT_FREQ_SEARCH);
++	CHECK(entry(K_SK2)->short_action == ACT_SCAN);
++#else
++	CHECK(!keyassign_allowed(KEYFN_FREQ_SEARCH, true));
++	keyassign_set(s, 1, true, KEYFN_FREQ_SEARCH);
++	CHECK(s[2] == previous);
++#endif
++}
++
+ int main(void)
+ {
++	test_frequency_search_key();
+ 	test_marker();
+ 	test_layouts();
+ 	test_allowed();
