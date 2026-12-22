@@ -1337,7 +1337,7 @@ static __attribute__((noinline)) bool cu_home(const radio_view_t *v, const ui_st
 	else if (false)	// Capsule+: no band scope return
 		cu_bar(s, CU_ES("MENU", "MEN\xDA"), CU_ES("TO SCOPE", "ANALIZADOR"), CU_ES("BACK", "ATR\xC1S"));
 	else
-		cu_bar(s, CU_ES("MENU", "MEN\xDA"), "", "");	// Capsule+: Back is A/B in dual watch only
+		cu_bar(s, CU_ES("MENU", "MEN\xDA"), "", hud_wx_key(v) ? "WIRES-X" : "");	// Capsule+: Back is A/B in dual watch only; WIRES-X on a System Fusion channel
 	ui_draw_banner(s);
 	return true;
 }

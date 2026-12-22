@@ -242,7 +242,7 @@ static __attribute__((noinline)) void hsm_single(const radio_view_t *v, const ui
 				 HL, bw - 38);
 		hsm_segs(bx + bw - 31, bcy - 2, rxing ? hsm_lvl(v->rssi_dbm) : 0, hc.rx);
 	}
-	hud_keys(s, "MENU", "");
+	hud_keys(s, "MENU", hud_wx_key(v) ? "WIRES-X" : "");
 }
 
 // The Incoming RX window over the body: the call sign, name and ID with a small meter, the place, the talkgroup

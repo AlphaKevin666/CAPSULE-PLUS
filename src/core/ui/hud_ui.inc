@@ -490,6 +490,19 @@ static int hu_level(int16_t dbm)
 }
 
 #include "hal_time.h"	// hal_millis: the satellite screens' rereads
+// Capsule+: on a System Fusion channel in single watch, BACK opens WIRES-X (dual watch keeps BACK as A/B)
+static bool hud_wx_key(const radio_view_t *v)
+{
+#if CONFIG_YSF && CONFIG_DUAL_WATCH
+	return v->ch.mode == RADIO_MODE_YSF && !ui_st.dual.on && !ui_st.restricted;
+#elif CONFIG_YSF
+	return v->ch.mode == RADIO_MODE_YSF && !ui_st.restricted;
+#else
+	(void)v;
+	return false;
+#endif
+}
+
 static bool hud_ring_on;	// Settings > Display > Transmit timer ring (set by hud_strip, which every screen draws first)
 
 // The signal meter with its reading in the middle: the S unit and dBm, TX and the power level, or "--". With the
@@ -811,8 +824,18 @@ static __attribute__((unused)) bool hud_air_lines(const radio_view_t *v, char *l
 		live = (v->ysf.flags & RADIO_YSF_RX) && v->ysf.src[0];
 		hud_trim_copy(l1, n1, live && v->ysf.dest[0] ? v->ysf.dest : v->ysf.talk);
 		sb_init(&b, l2, n2);
-		sb_str(&b, "DG-ID ");
-		sb_u32(&b, live ? v->ysf.dgid : v->ysf.tx_dgid, 2);
+		if (!live && v->ysf.wx_state == RADIO_WX_LINKED) {	// WIRES-X: the room the node is in
+			radio_ysf_wx_view_t wx;
+			ui_svc_ysf_wx_info(&wx);
+			sb_str(&b, "WX ");
+			if (wx.name[0])
+				sb_str(&b, wx.name);
+			else
+				sb_u32(&b, wx.room, 5);
+		} else {
+			sb_str(&b, "DG-ID ");
+			sb_u32(&b, live ? v->ysf.dgid : v->ysf.tx_dgid, 2);
+		}
 		if (live)
 			hud_trim_copy(call, cn, v->ysf.src);
 		break;
@@ -1112,7 +1135,7 @@ static void hud_home_single(const radio_view_t *v, const ui_state_t *s)
 	int mr = ((bh - 4) < (rw - 3) ? (bh - 4) : (rw - 3)) / 2 - 9;
 	hu_signal(rx0 + (rw - 3) / 2, by + (bh - 4) / 2 + 1, mr, 7, tx, rxing, v->rssi_dbm, pn, true);
 
-	hud_keys(s, "MENU", "");
+	hud_keys(s, "MENU", hud_wx_key(v) ? "WIRES-X" : "");
 	ui_draw_banner(s);
 }
 
@@ -2662,6 +2685,14 @@ bool hud_home_key(const input_event_t *ev, const radio_view_t *v)
 		// Back on the dual watch screen is its A/B key: the other channel
 		if (press && ev->action == ACT_BACK && !ui_st.entry && ui_st.dual.on) {
 			ui_dual_ab_key();
+			return true;
+		}
+#endif
+#if CONFIG_YSF
+		// single watch on a System Fusion channel: Back opens WIRES-X, once nothing else is waiting for it
+		if (press && ev->action == ACT_BACK && !ui_st.entry && !ui_st.scanning && ui_st.banner.kind == UI_BANNER_NONE &&
+		    hud_wx_key(ui_view())) {
+			ui_push(SCR_YSF_WX, 0);
 			return true;
 		}
 #endif
