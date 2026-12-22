@@ -143,7 +143,7 @@ def main():
     if not re.fullmatch(r'dev|[0-9]+\.[0-9]+(\.[0-9]+)?(-[a-z0-9]+)?', args.version):
         ap.error('--version: a release number like 0.1 or 0.1.2')
     if args.board == 'dm32' and args.version == 'dev':
-        args.version = '1.3.4-freqtest'
+        args.version = '1.3.4-hooraifreq'
     tree = args.tree.resolve()
     prepare(tree, args.version, args.board)
     if args.prepare_only:

@@ -11,6 +11,7 @@
 // The panel shows 16 colors at a time (GFX_INDEXED): the depth is a few solid bands, not a gradient.
 
 #include "codeplug/dmr_iddb.h"
+#include "hoorai_badge.inc"
 #include "ui_nav.h"
 #include "codeplug/codeplug_kv.h"
 #include "storage/storage.h"
@@ -727,6 +728,9 @@ static void hud_keys(const ui_state_t *s, const char *left, const char *right)
 	}
 	ui_hint_draws++;
 	int w = gfx_width(), y = HUD_BAR_Y, kw = (w - 2 * HUD_PAD - (hud_small() ? 26 : 30)) / 2, cy = y + HUD_BAR_H / 2 - (hud_small() ? 0 : 2);
+	bool brand = hoorai_footer_visible(s, left, NULL, right);
+	if (brand)
+		kw = (w - 2 * HUD_PAD - 100) / 2 - 3;
 	static char t[24];
 	const char *word[2] = { left, right };
 	for (int k = 0; k < 2; k++) {
@@ -739,6 +743,10 @@ static void hud_keys(const ui_state_t *s, const char *left, const char *right)
 			hud_text(9, x + (kw + 3) / 2, cy, word[k], c, HC, kw - 2);
 			continue;
 		}
+		if (brand) {
+			hud_text(hs(14), x + (kw + 3) / 2, cy, word[k], c, HC, kw - 2);
+			continue;
+		}
 		sbuf_t b;
 		sb_init(&b, t, sizeof t);
 		bool tight = strlen(word[k]) > 4;	// "[CLOSE]" stays at the full size where "[ CLOSE ]" would shrink
@@ -747,6 +755,8 @@ static void hud_keys(const ui_state_t *s, const char *left, const char *right)
 		sb_str(&b, tight ? "]" : " ]");
 		hud_text(hs(14), x + kw / 2, cy, t, c, HC, kw - 8);
 	}
+	if (brand)
+		hoorai_draw_footer(w, y);
 }
 
 

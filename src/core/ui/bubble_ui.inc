@@ -13,6 +13,7 @@
 // ui_state_t, as the other styles do.
 
 #if CONFIG_UI_BUBBLE
+#include "hoorai_badge.inc"
 
 // (radio_tx_frequency and recent_dmr_identity: the base has them now)
 
@@ -699,8 +700,12 @@ static void cu_bar(const ui_state_t *s, const char *left, const char *mid, const
 		return;
 	}
 	cu_bubble(CU_STRIP_X_PAD, y, w - 2 * CU_STRIP_X_PAD, CU_BAR_H, 9, CU_BOX);
-	int lw = cu_text(big, 14, cy, left, CU_ACC(CU_A_BLUE, CU_TAN), CU_LEFT, w / 3);
-	int rw = cu_text(big, w - 14, cy, right, CU_ACC(CU_A_BLUE, CU_TAN), CU_RIGHT, w / 3);
+	bool brand = hoorai_footer_visible(s, left, mid, right);
+	int key_w = brand ? (w - 96) / 2 - 16 : w / 3;
+	int lw = cu_text(big, 14, cy, left, CU_ACC(CU_A_BLUE, CU_TAN), CU_LEFT, key_w);
+	int rw = cu_text(big, w - 14, cy, right, CU_ACC(CU_A_BLUE, CU_TAN), CU_RIGHT, key_w);
+	if (brand)
+		hoorai_draw_footer(w, y);
 	if (mid != NULL && mid[0])
 		cu_text(ui_layout.tiny, (14 + lw + w - 14 - rw) / 2, cy, mid, cu_acc ? CU_DIM : CU_TAN, CU_CENTER,
 			w - 2 * 14 - lw - rw - 12);
