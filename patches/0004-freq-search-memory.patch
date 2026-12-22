@@ -1,0 +1,42 @@
+diff --git a/boards/dm32/board.mk b/boards/dm32/board.mk
+--- a/boards/dm32/board.mk
++++ b/boards/dm32/board.mk
+@@ -16,4 +16,5 @@
+ 
+ # Call history, WIRES-X and UI zone scratch share the SRAM above the codec tables with voice replay.
+ MCU_DEFS += -DUI_RECENT_SECTION='".ui_recent"' -DYSF_WX_SECTION='".ysf_wiresx"' -DUI_ZONE_WORK_SECTION='".ui_zone_work"'
+-
++# The fully published radio view is CPU-only scratch; initialized in radio_task.
++MCU_DEFS += -DRADIO_VIEW_SECTION='".radio_snapshot"'
+diff --git a/boards/dm32/memory.ld b/boards/dm32/memory.ld
+--- a/boards/dm32/memory.ld
++++ b/boards/dm32/memory.ld
+@@ -37,6 +37,7 @@
+ 	.ui_recent (NOLOAD) : { *(.ui_recent) } > DMR_REPLAY
+ 	.ysf_wiresx (NOLOAD) : { *(.ysf_wiresx) } > DMR_REPLAY
+ 	.ui_zone_work (NOLOAD) : { *(.ui_zone_work) } > DMR_REPLAY
++	.radio_snapshot (NOLOAD) : { *(.radio_snapshot) } > DMR_REPLAY
+ 	ASSERT(ORIGIN(DMR_REPLAY) >= __codec_tab_hi, "replay RAM overlaps the codec tables")
+ 	ASSERT(ORIGIN(DMR_REPLAY) + LENGTH(DMR_REPLAY) <= 0x18007EF0, "replay RAM overlaps the crash area")
+ }
+diff --git a/core/radio/radio_task.c b/core/radio/radio_task.c
+--- a/core/radio/radio_task.c
++++ b/core/radio/radio_task.c
+@@ -78,6 +78,9 @@
+ #if CONFIG_DMR
+ static char shared_dmr_text[DMR_IDDB_TEXT_MAX + 1];
+ #endif
++#if CONFIG_FREQ_SEARCH && defined(RADIO_VIEW_SECTION)
++__attribute__((section(RADIO_VIEW_SECTION), aligned(4)))
++#endif
+ static radio_view_t shared_view;	// the published copy, under view_lock
+ #if CONFIG_CW
+ static char cw_pending_text[MORSE_TEXT_MAX];	// one text submission at a time, under view_lock
+@@ -504,6 +507,7 @@
+ #if CONFIG_YSF
+ 	memset(&shared_ysf_wx, 0, sizeof(shared_ysf_wx));
+ #endif
++	memset(&shared_view, 0, sizeof(shared_view)); // also initialize NOLOAD modem SRAM before publishing
+ 	view_lock = xSemaphoreCreateMutex();
+ 	requests = xQueueCreate(RADIO_QUEUE_LEN, sizeof(radio_req_t));
+ 	configASSERT(view_lock != NULL && requests != NULL);
